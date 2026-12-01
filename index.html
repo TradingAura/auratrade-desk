@@ -30,6 +30,9 @@
   button { margin-top: 16px; background: linear-gradient(135deg, #2b6cff, #7b2bff); color: #fff; border: 0;
            border-radius: 10px; padding: 11px 22px; font-size: 14px; font-weight: 700; cursor: pointer; display: none; }
   .tip { margin-top: 18px; font-size: 12px; color: #5d6779; line-height: 1.5; }
+  #snapshot-preview { position: fixed; z-index: 2; inset: auto 16px 16px auto; width: min(320px, calc(100% - 32px)); padding: 12px 15px; box-sizing: border-box; border: 1px solid #354566; border-radius: 10px; background: #131b2a; }
+  #snapshot-preview p { margin: 0; color: #a4b4d0; font-size: 13px; }
+  #snapshot-preview ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -44,6 +47,11 @@
     <div class="tip" id="tip">Chrome menu → <b>Add to Home screen</b>. After that the icon opens the desk directly.</div>
   </div>
 </div>
+<aside id="snapshot-preview" hidden>
+  <strong>Latest received signals</strong>
+  <p>Full Desk data is still loading.</p>
+  <ul id="snapshot-preview-rows"></ul>
+</aside>
 <script>
 (function () {
   'use strict';
@@ -85,7 +93,28 @@
   var RECHECK_MS = 45000;
   var MOBILE_SHELL = true;
   var mobileSnapshots = {};
+  var previewBase = null;
+  var previewLabels = {"PENDING":"PENDING","ACTIVE":"ACTIVE","TP_HIT":"TP HIT","SL_HIT":"SL HIT","CANCELLED":"CANCELLED","EXPIRED":"EXPIRED","BE_EXIT":"BREAK-EVEN","RULE_EXIT":"RULE EXIT","BROKER_CLOSED":"CLOSED AT BROKER","TRAIL_EXIT":"TRAILED OUT"};
   var savedMobileViewShown = false;
+  function showSnapshotPreview(base, rows) {
+    if (currentBase || (previewBase && previewBase !== base)) return;
+    if (!previewBase) connectionTrace('First complete signal received');
+    previewBase = base;
+    var list = document.getElementById('snapshot-preview-rows');
+    list.textContent = '';
+    rows.forEach(function (signal) {
+      var item = document.createElement('li');
+      item.textContent = [signal.symbol, signal.direction, previewLabels[signal.status] || signal.status].filter(Boolean).join(' · ');
+      list.appendChild(item);
+    });
+    document.getElementById('snapshot-preview').hidden = false;
+  }
+  function clearSnapshotPreview() {
+    if (!previewBase) return;
+    previewBase = null;
+    document.getElementById('snapshot-preview').hidden = true;
+    document.getElementById('snapshot-preview-rows').textContent = '';
+  }
   function mobileViewStorageKey() { return 'auratrade-mobile-view-v1-' + sha256HexJs('saved-view:' + KEY); }
   function readSavedMobileView() {
     if (!KEY) return null;
@@ -166,6 +195,7 @@
   }
   function resetMobileShell() {
     deskReady();
+    clearSnapshotPreview();
     currentBase = null;
     mobileSnapshots = {};
     mobileShellStarted = false;
@@ -361,6 +391,40 @@
    * headers but stalls its body must not hold the whole launcher indefinitely.
    */
   var sawResponse = false;
+  function snapshotPreviewReader(onRows) {
+    var cursor = 0, start = -1, depth = 0;
+    var inArray = false, inString = false, escaped = false, stopped = false;
+    var rows = [];
+    return function (text) {
+      if (stopped) return;
+      var before = rows.length;
+      for (; cursor < text.length && rows.length < 3; cursor++) {
+        var char = text.charAt(cursor);
+        if (start === -1) {
+          if (!char.trim()) continue;
+          if (!inArray && char === '[') { inArray = true; continue; }
+          if (inArray && char === ',') continue;
+          if (inArray && char === '{') { start = cursor; depth = 1; continue; }
+          stopped = true;
+          break;
+        }
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (char === String.fromCharCode(92)) escaped = true;
+          else if (char === '"') inString = false;
+        } else if (char === '"') inString = true;
+        else if (char === '{') depth++;
+        else if (char === '}' && --depth === 0) {
+          try {
+            var signal = JSON.parse(text.slice(start, cursor + 1));
+            if (typeof signal.symbol === 'string') rows.push(signal);
+          } catch (e) { stopped = true; break; }
+          start = -1;
+        }
+      }
+      if (rows.length > before) onRows(rows);
+    };
+  }
   function fetchT(url, ms) {
     var requestLabel = connectionLabel(url);
     connectionTrace(requestLabel + ' started');
@@ -368,6 +432,7 @@
     try { ctl = new AbortController(); } catch (e) { /* older WebView: the timer still fires */ }
     var opts = { cache: 'no-store' };
     var isSnapshot = !!arguments[2];
+    var readPreview = arguments[3] ? snapshotPreviewReader(arguments[3]) : null;
     if (isSnapshot) opts.headers = arguments[2];
     if (ctl) opts.signal = ctl.signal;
     var probeControllers = typeof mobileProbeControllers !== 'undefined' ? mobileProbeControllers : null;
@@ -411,6 +476,7 @@
           if (part.done) return JSON.parse(text + decoder.decode());
           if (part.value.length) armDeadline();
           text += decoder.decode(part.value, { stream: true });
+          if (readPreview) readPreview(text);
         }
       }
       var ok = function (r) {
@@ -566,11 +632,13 @@
   // A candidate must actually be OUR server before anyone is sent there.
   async function alive(base) {
     if (failedFrames[base] > Date.now()) return false;
+    var probeKey = KEY;
+    var probeGeneration = checkGeneration;
     try {
-      var probeKey = KEY;
-      var probeGeneration = checkGeneration;
       var needsSnapshot = MOBILE_SHELL && !currentBase;
-      var r = await fetchT(base + (needsSnapshot ? '/api/signals' : '/api/ping'), needsSnapshot ? 20000 : 15000, needsSnapshot ? { 'X-AuraTrade-Key': KEY } : null);
+      var r = await fetchT(base + (needsSnapshot ? '/api/signals' : '/api/ping'), needsSnapshot ? 20000 : 15000, needsSnapshot ? { 'X-AuraTrade-Key': KEY } : null, needsSnapshot ? function (rows) {
+        if (KEY === probeKey && checkGeneration === probeGeneration) showSnapshotPreview(base, rows);
+      } : null);
       if (KEY !== probeKey || checkGeneration !== probeGeneration) return false;
       if (needsSnapshot) {
         if (!r.ok || !Array.isArray(r.data)) return false;
@@ -580,7 +648,10 @@
       if (!r.ok) return false;
       var d = r.data;
       return !!(d && d.service === 'auratrade');
-    } catch (e) { return false; }
+    } catch (e) {
+      if (KEY === probeKey && checkGeneration === probeGeneration && previewBase === base) clearSnapshotPreview();
+      return false;
+    }
   }
 
   function show(base) {
@@ -881,7 +952,10 @@
     if (d.type === 'hello') {
       connectionTrace('Display ready');
       deskReady();
-      if (MOBILE_SHELL && currentBase) revealDesk();
+      if (MOBILE_SHELL && currentBase) {
+        clearSnapshotPreview();
+        revealDesk();
+      }
       tellPrefs();
       return;
     }
