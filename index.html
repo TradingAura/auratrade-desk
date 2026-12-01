@@ -172,10 +172,11 @@
   var mobileShellStarted = false;
   var mobileShellReady = false;
   var mobileShellConnected = false;
+  var mobileRefresh = null;
   function prepareMobileShell() {
     if (!MOBILE_SHELL || mobileShellStarted) return;
     mobileShellStarted = true;
-    frame.src = 'mobile-desk-v4.html';
+    frame.src = 'mobile-desk-v5.html';
   }
   function connectMobileShell() {
     if (!mobileShellReady || !currentBase || mobileShellConnected) return;
@@ -196,6 +197,7 @@
   function resetMobileShell() {
     deskReady();
     clearSnapshotPreview();
+    stopMobileRefresh();
     currentBase = null;
     mobileSnapshots = {};
     mobileShellStarted = false;
@@ -229,6 +231,41 @@
   var checkGeneration = 0;
   var checkAgain = false;
   var recheckTimer = null;
+
+  function stopMobileRefresh() {
+    if (!mobileRefresh) return;
+    var session = mobileRefresh;
+    mobileRefresh = null;
+    clearTimeout(session.timer);
+    if (session.controller) session.controller.abort();
+  }
+
+  function startMobileRefresh(base) {
+    if (mobileRefresh) return;
+    var session = { timer: null, controller: null };
+    var url = base + '/api/signals';
+    mobileRefresh = session;
+    async function refresh() {
+      try {
+        var pending = fetchT(url, 20000, { 'X-AuraTrade-Key': KEY });
+        session.controller = mobileProbeControllers[url];
+        var result = await pending;
+        if (mobileRefresh !== session) return;
+        if (!result.ok || !Array.isArray(result.data)) throw new Error('Live snapshot unavailable');
+        frame.contentWindow.postMessage({ auratrade: true, type: 'mobile-refresh', base: base, snapshot: result.data }, location.origin);
+        saveMobileView(result.data);
+      } catch (e) {
+        if (mobileRefresh === session) {
+          failedFrames[base] = Date.now() + 15000;
+          check(true);
+        }
+      } finally {
+        session.controller = null;
+        if (mobileRefresh === session) session.timer = setTimeout(refresh, 15000);
+      }
+    }
+    refresh();
+  }
 
   /**
    * SHA-256 AND HMAC WITHOUT crypto.subtle, AND THIS IS NOT A PREFERENCE.
@@ -630,12 +667,12 @@
   }
 
   // A candidate must actually be OUR server before anyone is sent there.
-  async function alive(base) {
+  async function alive(base, startup) {
     if (failedFrames[base] > Date.now()) return false;
     var probeKey = KEY;
     var probeGeneration = checkGeneration;
     try {
-      var needsSnapshot = MOBILE_SHELL && !currentBase;
+      var needsSnapshot = MOBILE_SHELL && (startup || !currentBase);
       var r = await fetchT(base + (needsSnapshot ? '/api/signals' : '/api/ping'), needsSnapshot ? 20000 : 15000, needsSnapshot ? { 'X-AuraTrade-Key': KEY } : null, needsSnapshot ? function (rows) {
         if (KEY === probeKey && checkGeneration === probeGeneration) showSnapshotPreview(base, rows);
       } : null);
@@ -659,6 +696,8 @@
       if (!MOBILE_SHELL || !frameReadyTimer) revealDesk();
       return;
     }
+    stopMobileRefresh();
+    mobileShellConnected = false;
     currentBase = base;
     watchDeskReady(base);
     if (MOBILE_SHELL) {
@@ -728,7 +767,7 @@
           if (seen[base]) return;
           seen[base] = true;
           pending++;
-          alive(base).then(function (ok) {
+          alive(base, true).then(function (ok) {
             if (ok && !settled) {
               settled = true;
               if (typeof cancelMobileProbes === 'function') cancelMobileProbes(base);
@@ -762,7 +801,6 @@
       if (generation !== checkGeneration) return null;
       // A new mobile session requires a full authenticated snapshot, not ping alone.
       failedFrames[active] = Date.now() + 15000;
-      resetMobileShell();
       searching('Reconnecting to live data…');
       return await resolveStartup();
     }
@@ -848,7 +886,7 @@
       // this is a beacon blip and the reader keeps reading.
       if (currentBase && await alive(currentBase)) { if (generation !== checkGeneration) return; fastPoll(false); show(currentBase); return; }
       if (generation !== checkGeneration) return;
-      if (!initial && currentBase && frame.style.display === 'block') { fastPoll(true); return; }
+      if (currentBase && ((MOBILE_SHELL && mobileShellConnected) || (!initial && frame.style.display === 'block'))) { fastPoll(true); return; }
       if (currentBase) { reconnecting(); return; }
       /**
        * THE ONLY SCREENS ANYONE SEES WHEN IT IS BROKEN, so they say what to do
@@ -941,12 +979,13 @@
       return;
     }
     if (MOBILE_SHELL && d.type === 'mobile-snapshot' && currentBase && d.base === currentBase) { saveMobileView(d.snapshot); return; }
+    if (MOBILE_SHELL && d.type === 'mobile-stream-ready' && currentBase && d.base === currentBase) {
+      stopMobileRefresh();
+      return;
+    }
     if (MOBILE_SHELL && d.type === 'route-error' && currentBase && d.base === currentBase) {
-      connectionTrace('Live stream interrupted; retrying backup');
-      checkGeneration++;
-      failedFrames[currentBase] = Date.now() + 15000;
-      resetMobileShell();
-      check(true);
+      connectionTrace('Live stream interrupted; refreshing on the current connection');
+      startMobileRefresh(currentBase);
       return;
     }
     if (d.type === 'hello') {
