@@ -104,8 +104,7 @@
     var saved = readSavedMobileView();
     if (!saved) return;
     savedMobileViewShown = true;
-    frame.style.display = 'block';
-    shade.style.display = 'none';
+    revealDesk();
     frame.contentWindow.postMessage({ auratrade: true, type: 'mobile-preview', key: KEY, snapshot: saved.snapshot, at: saved.at }, location.origin);
     connectionTrace('Saved view shown; fresh data pending');
   }
@@ -150,10 +149,14 @@
     frame.src = 'mobile-desk-v4.html';
   }
   function connectMobileShell() {
-    if (!mobileShellReady || !currentBase || mobileShellConnected || !Array.isArray(mobileSnapshots[currentBase])) return;
+    if (!mobileShellReady || !currentBase || mobileShellConnected) return;
+    var snapshot = mobileSnapshots[currentBase];
+    if (!Array.isArray(snapshot)) return;
     mobileShellConnected = true;
     savedMobileViewShown = false;
-    frame.contentWindow.postMessage({ auratrade: true, type: 'mobile-connect', base: currentBase, key: KEY, snapshot: mobileSnapshots[currentBase] }, location.origin);
+    frame.contentWindow.postMessage({ auratrade: true, type: 'mobile-connect', base: currentBase, key: KEY, snapshot: snapshot }, location.origin);
+    saveMobileView(snapshot);
+    mobileSnapshots = {};
   }
   var frameReadyTimer = null;
   var failedFrames = {};
@@ -161,13 +164,31 @@
     if (frameReadyTimer) clearTimeout(frameReadyTimer);
     frameReadyTimer = null;
   }
+  function resetMobileShell() {
+    deskReady();
+    currentBase = null;
+    mobileSnapshots = {};
+    mobileShellStarted = false;
+    mobileShellReady = false;
+    mobileShellConnected = false;
+    savedMobileViewShown = false;
+    // Replace the browsing context so queued messages from the old desk are ignored.
+    var nextFrame = frame.cloneNode(false);
+    nextFrame.removeAttribute('src');
+    nextFrame.style.display = 'none';
+    frame.replaceWith(nextFrame);
+    frame = nextFrame;
+    shade.style.display = 'grid';
+    prepareMobileShell();
+  }
   function watchDeskReady(base) {
     deskReady();
     frameReadyTimer = setTimeout(function () {
       if (currentBase !== base) return;
       checkGeneration++;
       failedFrames[base] = Date.now() + 45000;
-      currentBase = null;
+      if (MOBILE_SHELL) resetMobileShell();
+      else currentBase = null;
       frame.style.display = 'none';
       shade.style.display = 'grid';
       searching('The desk page did not load. Trying another verified connection…');
@@ -346,20 +367,32 @@
     var ctl = null;
     try { ctl = new AbortController(); } catch (e) { /* older WebView: the timer still fires */ }
     var opts = { cache: 'no-store' };
-    if (arguments[2]) opts.headers = arguments[2];
+    var isSnapshot = !!arguments[2];
+    if (isSnapshot) opts.headers = arguments[2];
     if (ctl) opts.signal = ctl.signal;
     var probeControllers = typeof mobileProbeControllers !== 'undefined' ? mobileProbeControllers : null;
-    if (ctl && probeControllers && arguments[2]) probeControllers[url] = ctl;
+    if (ctl && probeControllers && isSnapshot) probeControllers[url] = ctl;
     return new Promise(function (resolve, reject) {
       var settled = false;
-      var timer = setTimeout(function () {
+      var timer = null;
+      var reader = null;
+      // A throttled tunnel can take over a minute to send all signals. Keep
+      // its idle deadline, and cap the full download even if bytes keep coming.
+      var deadline = Date.now() + (isSnapshot ? 120000 : ms);
+      function timeOut() {
         if (settled) return;
         settled = true;
         try { if (ctl) ctl.abort(); } catch (e) {}
+        if (reader) reader.cancel().catch(function () {});
         if (probeControllers && probeControllers[url] === ctl) delete probeControllers[url];
         connectionTrace(requestLabel + ' timed out');
         reject(new Error('timeout'));
-      }, ms);
+      }
+      function armDeadline() {
+        clearTimeout(timer);
+        timer = setTimeout(timeOut, Math.min(ms, deadline - Date.now()));
+      }
+      armDeadline();
       var finish = function (fn, value) {
         if (settled) return;
         settled = true;
@@ -369,12 +402,25 @@
         fn(value);
       };
       var no = function (e) { finish(reject, e); };
+      async function readSnapshot(r) {
+        reader = r.body.getReader();
+        var decoder = new TextDecoder();
+        var text = '';
+        while (!settled) {
+          var part = await reader.read();
+          if (part.done) return JSON.parse(text + decoder.decode());
+          if (part.value.length) armDeadline();
+          text += decoder.decode(part.value, { stream: true });
+        }
+      }
       var ok = function (r) {
         if (settled) return;
         sawResponse = true;
         if (!r.ok) { finish(resolve, { ok: false, data: null }); return; }
         try {
-          r.json().then(function (data) { finish(resolve, { ok: true, data: data }); }, no);
+          var body = isSnapshot && r.body && typeof r.body.getReader === 'function' && typeof TextDecoder === 'function'
+            ? readSnapshot(r) : r.json();
+          body.then(function (data) { finish(resolve, { ok: true, data: data }); }, no);
         } catch (e) { no(e); }
       };
       try { fetch(url, opts).then(ok, no); } catch (e) { no(e); }
@@ -529,7 +575,6 @@
       if (needsSnapshot) {
         if (!r.ok || !Array.isArray(r.data)) return false;
         mobileSnapshots[base] = r.data;
-        saveMobileView(r.data);
         return true;
       }
       if (!r.ok) return false;
@@ -540,23 +585,21 @@
 
   function show(base) {
     if (base === currentBase) {
-      frame.style.display = 'block';
-      shade.style.display = 'none';
+      if (!MOBILE_SHELL || !frameReadyTimer) revealDesk();
       return;
     }
     currentBase = base;
-    // The key rides in the query string exactly as before; the desk pockets it
-    // and strips it from ITS url. Nothing sensitive reaches this page's own bar.
     watchDeskReady(base);
     if (MOBILE_SHELL) {
-      if (mobileShellConnected) {
-        mobileShellReady = false;
-        mobileShellConnected = false;
-        mobileShellStarted = false;
-      }
       prepareMobileShell();
       connectMobileShell();
-    } else frame.src = base + '/desk?key=' + encodeURIComponent(KEY);
+      return;
+    }
+    frame.src = base + '/desk?key=' + encodeURIComponent(KEY);
+    revealDesk();
+  }
+
+  function revealDesk() {
     frame.style.display = 'block';
     shade.style.display = 'none';
   }
@@ -577,7 +620,7 @@
   }
 
   /**
-   * Resolve the live address, preferring the beacon, then the fixed name.
+   * Resolve the live address from a verified beacon.
    *
    * NEVER RETURNS AN ADDRESS THAT DID NOT ANSWER. This used to end with
    * "return fromBeacon || null" on the reasoning that a stale beacon beats
@@ -603,11 +646,12 @@
       var pending = 0;
       var discovered = false;
       var settled = false;
+      var generation = checkGeneration;
       function finish() {
         if (!settled && discovered && !pending) { settled = true; done(null); }
       }
       function probe(urls) {
-        if (settled) return;
+        if (settled || generation !== checkGeneration) return;
         if (typeof MOBILE_SHELL !== 'undefined' && MOBILE_SHELL && urls.length) searching('Connecting to live data…');
         urls.forEach(function (base) {
           if (seen[base]) return;
@@ -642,10 +686,13 @@
     if (!currentBase) return await resolveStartup();
     if (MOBILE_SHELL) {
       var active = currentBase;
+      var generation = checkGeneration;
       if (await alive(active)) return active;
+      if (generation !== checkGeneration) return null;
       // A new mobile session requires a full authenticated snapshot, not ping alone.
       failedFrames[active] = Date.now() + 15000;
-      currentBase = null;
+      resetMobileShell();
+      searching('Reconnecting to live data…');
       return await resolveStartup();
     }
     var list = await readBeacon();
@@ -654,7 +701,6 @@
     if (currentBase && list.indexOf(currentBase) > 0) {
       list = [currentBase].concat(list.filter(function (u) { return u !== currentBase; }));
     }
-    // The fixed name is a last resort, not a step to wait through.
     // Only signature-verified addresses may receive credentials.
     return await firstAlive(list);
   }
@@ -818,15 +864,8 @@
       checkGeneration++;
       cancelMobileProbes('');
       KEY = d.key.trim();
-      deskReady();
-      shade.style.display = 'grid';
-      frame.style.display = 'none';
       try { localStorage.setItem(KEY_LS, KEY); } catch (e) {}
-      currentBase = null;
-      mobileShellStarted = false;
-      mobileShellReady = false;
-      mobileShellConnected = false;
-      savedMobileViewShown = false;
+      resetMobileShell();
       start(KEY).catch(function () { stall(sawResponse ? DESK_DOWN : CANNOT_REACH); });
       return;
     }
@@ -835,11 +874,17 @@
       connectionTrace('Live stream interrupted; retrying backup');
       checkGeneration++;
       failedFrames[currentBase] = Date.now() + 15000;
-      currentBase = null;
+      resetMobileShell();
       check(true);
       return;
     }
-    if (d.type === 'hello') { connectionTrace('Display ready'); deskReady(); tellPrefs(); return; }
+    if (d.type === 'hello') {
+      connectionTrace('Display ready');
+      deskReady();
+      if (MOBILE_SHELL && currentBase) revealDesk();
+      tellPrefs();
+      return;
+    }
     if (d.type === 'prefs') {
       var p = prefs();
       if (typeof d.sound === 'boolean') p.sound = d.sound;
@@ -866,7 +911,7 @@
   function askKeyThenStart() {
     sp.style.display = 'none';
     retry.style.display = 'none';
-    st.innerHTML = 'Enter the access key (once only — this phone will remember it):' +
+    st.innerHTML = 'Open your private invite link, or enter your access key:' +
       '<div style="margin-top:10px"><input id="kIn" type="password" placeholder="Access key" autocomplete="off" ' +
       'style="width:100%;max-width:300px;background:#151b28;border:1px solid #232c3e;color:#dbe2ef;border-radius:10px;padding:10px 12px;font-size:14px"></div>';
     var go = document.createElement('button');
@@ -887,8 +932,8 @@
    * NOTHING IN HERE MAY LEAVE THE PAGE ON A SPINNER, and that is the whole
    * reason for this function's shape: the status is set BEFORE the first
    * await, every await sits inside a catch, and a failure still falls through
-   * to check() — which can at least try the fixed address and, failing that,
-   * put up a screen that tells the reader what to do. The version this
+   * to check(), which can put up a screen that tells the reader what to do.
+   * The version this
    * replaced awaited beaconReadsFor() first with nothing around it, so when
    * that threw on a content:// page the reader was left with a spinner that
    * would still have been turning the next morning.
@@ -904,15 +949,15 @@
       if (startGeneration !== checkGeneration) return;
       BEACON_READS = reads;
     } catch (e) {
+      if (startGeneration !== checkGeneration) return;
       BEACON_READS = [];
     }
+    recheckTimer = setInterval(function () { check(false); }, RECHECK_MS);
     try {
       await check(true);
     } catch (e) {
-      stall(sawResponse ? DESK_DOWN : CANNOT_REACH);
+      if (startGeneration === checkGeneration) stall(sawResponse ? DESK_DOWN : CANNOT_REACH);
     }
-    if (startGeneration !== checkGeneration) return;
-    recheckTimer = setInterval(function () { check(false); }, RECHECK_MS);
   }
   (function () {
     var k = KEY_BAKED;
@@ -935,11 +980,16 @@
       var arrived = (h.get('key') || q.get('key') || '').trim();
       if (arrived) {
         k = arrived;
-        try { localStorage.setItem(KEY_LS, k); } catch (e) {}
-        // Out of the address bar either way, so a screenshot of this phone
-        // does not carry it and a reload cannot re-leak it.
+        var remembered = false;
+        try {
+          localStorage.setItem(KEY_LS, k);
+          remembered = localStorage.getItem(KEY_LS) === k;
+        } catch (e) {}
+        // Remove the key from the HTTP query. If storage is blocked, keep it
+        // in the fragment so refreshing this invite still opens the desk.
         q.delete('key');
-        h.delete('key');
+        if (remembered) h.delete('key');
+        else h.set('key', k);
         var rest = h.toString();
         try {
           history.replaceState(null, '', location.pathname
