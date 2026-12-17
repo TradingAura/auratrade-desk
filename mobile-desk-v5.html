@@ -2411,6 +2411,65 @@
     } finally { migrating = false; }
   }
 
+  function openDeskStream(base, token) {
+  if (!new URL(base).hostname.endsWith('.loca.lt') || typeof ReadableStream === 'undefined' ||
+      typeof AbortController === 'undefined' || typeof TextDecoder === 'undefined') {
+    return new EventSource(base + '/api/stream?key=' + encodeURIComponent(token));
+  }
+  const controller = new AbortController();
+  const source = new EventTarget();
+  source.readyState = 0;
+  let timeout;
+  source.close = () => {
+    source.readyState = 2;
+    clearTimeout(timeout);
+    controller.abort();
+  };
+  function watchdog() {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => controller.abort(), source.readyState === 1 ? 55000 : 18000);
+  }
+  async function read() {
+    watchdog();
+    const r = await fetch(base + '/api/stream', {
+      headers: { 'X-AuraTrade-Key': token, 'bypass-tunnel-reminder': '1', Accept: 'text/event-stream' },
+      redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal
+    });
+    if (!r.ok || !r.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('Stream unavailable');
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (source.readyState !== 2) {
+      const part = await reader.read();
+      if (part.done) throw new Error('Stream ended');
+      if (source.readyState === 2) return;
+      buffer += decoder.decode(part.value, {stream:true});
+      if (buffer.length > 16000000) throw new Error('Event too large');
+      let end;
+      while ((end = /\r?\n\r?\n/.exec(buffer))) {
+        const lines = buffer.slice(0,end.index).split(/\r?\n/);
+        buffer = buffer.slice(end.index + end[0].length);
+        const type = lines.find(s => s.startsWith('event:'))?.slice(6).trim();
+        if (!['snapshot','signal','outcome','pnl'].includes(type)) continue;
+        const data = lines.filter(s => s.startsWith('data:')).map(s => s.slice(5).trimStart()).join('\n');
+        if (source.readyState === 0) {
+          if (type !== 'snapshot' || !Array.isArray(JSON.parse(data))) throw new Error('Missing initial snapshot');
+          source.readyState = 1;
+          source.onopen?.();
+        }
+        if (source.readyState === 2) return;
+        source.dispatchEvent(new MessageEvent(type, {data}));
+      }
+      if (source.readyState === 1) watchdog();
+    }
+  }
+  read().catch(() => {
+    if (source.readyState === 2) return;
+    source.close();
+    source.onerror?.();
+  });
+  return source;
+}
   function stream() {
     if (es) { try { es.close(); } catch (e) {} }
     var loadFallback = function () {
@@ -2426,7 +2485,7 @@
       }).catch(function () {});
     };
     var snapTimer = setTimeout(loadFallback, 2000);
-    es = new EventSource(serverBase + '/api/stream?key=' + encodeURIComponent(key()));
+    es = openDeskStream(serverBase, key());
     var activeStream = es;
     es.addEventListener('snapshot', function (ev) {
       if (es !== activeStream) return;
