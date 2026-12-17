@@ -473,9 +473,40 @@
   @media (prefers-reduced-motion: reduce) {
     * { animation: none !important; transition: none !important; }
   }
-</style>
+
+  #brokerBtn,.broker-action {background:var(--text);color:var(--ground);font-weight:650}
+  #brokerPanel {margin:auto;width:min(445px,92vw);max-height:88dvh;overflow:auto;padding:24px;
+    border:1px solid var(--line-2);border-radius:22px;color:var(--text);background:var(--panel);
+    font:15px/1.5 system-ui;box-shadow:0 18px 90px #0006;text-align:left}
+  #brokerPanel::backdrop {background:#060b15ad;backdrop-filter:blur(4px)}
+  #brokerPanel h2 {font-size:24px;letter-spacing:-.6px;margin:6px 0}
+  #brokerPanel p {margin:8px 0 15px;color:var(--muted)}
+  #brokerPanel small {font-size:11px;font-weight:700;letter-spacing:1.4px;color:var(--muted)}
+  #brokerPanel .broker-action {display:block;border:1px solid var(--line-2);border-radius:12px;padding:12px;
+    text-decoration:none;text-align:center;cursor:pointer;font-size:14px;font-weight:650;width:100%}
+  #brokerPanel #brokerDownload {background:var(--panel-2);color:var(--text)}
+  #brokerPanel #brokerClose {float:right;padding:6px 12px}
+  #brokerPanel #brokerProgress {display:block;font-size:13px;margin:8px 0}
+  #brokerPanel #brokerHint {font-size:13px}
+  #brokerPanel [hidden] {display:none}
+  </style>
 </head>
 <body>
+<dialog id="brokerPanel" aria-labelledby="brokerTitle">
+    <button class="theme" id="brokerClose" type="button">Close</button>
+    <small>AURATRADE · MT5</small><h2 id="brokerTitle">Broker Desk</h2>
+    <p>Use your own MT5 account, choose lot sizes and switch Auto-Execute on or off. Your broker password stays on your PC.</p>
+    <section id="brokerWindows" hidden>
+      <a class="broker-action" href="auratrade-broker://open" id="brokerOpen" rel="noreferrer">Open Broker Desk ↗</a>
+      <p id="brokerHint">Opening the panel leaves your trading settings unchanged.</p>
+      <small>FIRST TIME ON THIS PC?</small>
+      <p>Install your broker’s MT5 terminal. Extract the ZIP and run <b>AuraTrade Friends.exe</b> once. Choose Broker Desk and sign in with your MT5 ID, server and password.</p>
+      <button id="brokerDownload" type="button" class="broker-action">Download for Windows · 167 MB</button>
+      <output id="brokerProgress" role="status"></output>
+    </section>
+    <p id="brokerMobile">Open this same invite on a Windows PC with MT5 for setup and trading controls. You can follow live signals here.</p>
+    <p>Check the account and lot size before enabling automation. Keep the Windows app and MT5 running to receive new signals.</p>
+  </dialog>
 <div class="wrap" id="app"></div>
 <script>
 (function () {
@@ -520,6 +551,90 @@
     history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : ''));
   }
   function key() { if (mobileConfig) return mobileConfig.key; if (mobilePreviewKey) return mobilePreviewKey; try { return localStorage.getItem(KEY_LS) || ''; } catch (e) { return ''; } }
+  (function connectBrokerDesk(build, route, key) {
+  const byId = id => document.getElementById(id);
+  const panel = byId('brokerPanel');
+  const download = byId('brokerDownload');
+  const status = byId('brokerProgress');
+  const isWindows = /Win/i.test(navigator.userAgentData?.platform || navigator.platform);
+  byId('brokerWindows').hidden = !isWindows;
+  byId('brokerMobile').hidden = isWindows;
+  document.addEventListener('click', event => {
+    if (event.target.closest?.('#brokerBtn')) panel.showModal();
+  });
+  byId('brokerClose').onclick = () => panel.close();
+  byId('brokerOpen').onclick = () => {
+    byId('brokerHint').textContent = 'Approve Open in your browser. If nothing opens, complete the Windows setup below.';
+  };
+
+  let job;
+  download.onclick = async () => {
+    if (job) { job.abort(); return; }
+    const base = route();
+    if (!base || !key() || !window.crypto?.subtle) {
+      status.textContent = 'Reconnect to the live desk over HTTPS, then retry.';
+      return;
+    }
+    job = new AbortController();
+    const signal = job.signal;
+    download.textContent = 'Cancel download';
+    status.textContent = 'Connecting…';
+    try {
+      const bytes = new Uint8Array(build.size);
+      let next = 0, received = 0;
+      async function takeParts() {
+        while (!signal.aborted) {
+          const index = next++;
+          const start = index * build.part;
+          if (start >= bytes.length) return;
+          for (let attempt = 0; ; attempt++) {
+            if (signal.aborted) throw new Error();
+            const stop = new AbortController();
+            const abort = () => stop.abort();
+            signal.addEventListener('abort', abort, { once: true });
+            const timer = setTimeout(abort, 60000);
+            try {
+              const res = await fetch(base + '/api/desk-client/' + build.hash + '/' + index, {
+                headers: { 'X-AuraTrade-Key': key(), 'bypass-tunnel-reminder': '1' },
+                cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error', signal: stop.signal
+              });
+              if (!res.ok) throw new Error();
+              const chunk = new Uint8Array(await res.arrayBuffer());
+              if (chunk.length !== Math.min(build.part, bytes.length - start)) throw new Error();
+              bytes.set(chunk, start);
+              received += chunk.length;
+              status.textContent = Math.floor(100 * received / bytes.length) + '% downloaded';
+              break;
+            } catch {
+              if (attempt >= 2 || signal.aborted) throw new Error();
+            } finally {
+              clearTimeout(timer);
+              signal.removeEventListener('abort', abort);
+            }
+          }
+        }
+      }
+      await Promise.all([takeParts(), takeParts()]);
+      if (signal.aborted) throw new Error();
+      status.textContent = 'Checking file…';
+      const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+        n => n.toString(16).padStart(2, '0')).join('');
+      if (hash !== build.hash || signal.aborted) throw new Error();
+      const link = document.createElement('a');
+      link.download = 'AuraTrade-Friends-BrokerDesk.zip';
+      link.href = URL.createObjectURL(new Blob([bytes], {type:'application/zip'}));
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      status.textContent = 'File verified. Open Downloads and extract the ZIP.';
+    } catch {
+      status.textContent = signal.aborted ? 'Download cancelled.' : 'Could not verify the download. Refresh Live Desk and try again.';
+      job.abort();
+    } finally {
+      job = null;
+      download.textContent = 'Download for Windows · ' + Math.ceil(build.size / 1048576) + ' MB';
+    }
+  };
+})({"hash":"ba5048822100a57fc0ea0f4bc7850f0afdc73f771076f04fdb1f4134bb4577b1","size":174070616,"part":4194304}, () => typeof serverBase === 'string' ? serverBase : location.origin, key);
   function api(path) {
     if (!serverBase) return Promise.reject(new Error('Waiting for live connection')); 
     var requestBase = serverBase;
@@ -2028,6 +2143,7 @@
       '<div class="topbar" id="topbar">' +
       '<header><div class="brand"><div class="logo">A</div><div><h1>AURATRADE CAPITAL DESK</h1><small>SIGNALS · LIVE FROM THE HOST</small></div></div>' +
       '<div class="hdr-right">' +
+      '<button id="brokerBtn" class="theme" type="button" aria-haspopup="dialog">Broker Desk</button>' +
       (wantNotifChip ? '<span class="notif-chip" id="notifChip">' + ICON.bell + 'Enable alerts</span>' : '') +
       '<span class="bell ' + (soundOn() ? 'on' : '') + '" id="bell" title="Alert sound on/off">' + (soundOn() ? ICON.bell + 'Sound on' : ICON.bellOff + 'Muted') + '</span>' +
       '<span class="theme" id="stratBtn" role="button" tabindex="0" title="Every strategy and the money it has made">' + ICON.strategies + 'Strategies</span>' +
