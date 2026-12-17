@@ -471,6 +471,9 @@
     var isSnapshot = !!arguments[2];
     var readPreview = arguments[3] ? snapshotPreviewReader(arguments[3]) : null;
     if (isSnapshot) opts.headers = arguments[2];
+    if (url.indexOf('.loca.lt/api/') > 0 && url.indexOf('https://') === 0) {
+      opts.headers = Object.assign({}, opts.headers, { 'bypass-tunnel-reminder': '1' });
+    }
     if (ctl) opts.signal = ctl.signal;
     var probeControllers = typeof mobileProbeControllers !== 'undefined' ? mobileProbeControllers : null;
     if (ctl && probeControllers && isSnapshot) probeControllers[url] = ctl;

@@ -638,7 +638,7 @@
   function api(path) {
     if (!serverBase) return Promise.reject(new Error('Waiting for live connection')); 
     var requestBase = serverBase;
-    return fetch(requestBase + path, { headers: { 'X-AuraTrade-Key': key() } }).then(function (r) {
+    return fetch(requestBase + path, { headers: { 'X-AuraTrade-Key': key(), 'bypass-tunnel-reminder': '1' } }).then(function (r) {
       if (requestBase !== serverBase) throw new Error('Desk connection changed');
       if (r.status === 401 || r.status === 403) throw new Error('KEY');
       if (!r.ok) throw new Error('HTTP ' + r.status);
