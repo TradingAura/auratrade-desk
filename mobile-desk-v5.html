@@ -489,14 +489,77 @@
   #brokerPanel #brokerProgress {display:block;font-size:13px;margin:8px 0}
   #brokerPanel #brokerHint {font-size:13px}
   #brokerPanel [hidden] {display:none}
-  </style>
+  #mbDesk {margin:10px 0 14px;font-size:14px;overflow-wrap:anywhere}
+  #mbDesk p,#mbDesk #mbStamp {font-size:13px;color:var(--muted);margin:8px 0 12px}
+  #mbDesk .mb-label,#mbDesk .mb-on {color:var(--green,var(--text))}
+  #mbDesk label {display:block;font-weight:550;margin:10px 0}
+  #mbDesk input:not([type=checkbox]),#mbDesk select {display:block;box-sizing:border-box;margin-top:5px;
+    color:var(--text);background:var(--ground);width:100%;border-radius:10px;border:1px solid var(--line-2);
+    padding:11px;font:16px system-ui;min-width:0}
+  #mbDesk label.mb-check {display:flex;gap:10px;align-items:flex-start;font-size:13px;line-height:1.5;margin:14px 0}
+  #mbDesk input[type=checkbox] {flex:none;width:18px;height:18px;accent-color:#03865f;margin-top:2px}
+  #mbDesk .mb-metrics {display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}
+  #mbDesk .mb-metrics>* {min-width:0}
+  #mbDesk .mb-metrics div {background:var(--panel-2);padding:10px;border-radius:10px;font-size:12px}
+  #mbDesk .mb-metrics b {display:block;font-size:16px;margin-top:3px;font-variant-numeric:tabular-nums}
+  #mbDesk #mbTools,#mbDesk .mb-row,#mbRules>div {display:flex;justify-content:space-between;align-items:center;gap:6px;margin:12px 0}
+  #mbDesk #mbTools strong {margin-right:auto}
+  #mbDesk button:not(.broker-action),#mbDesk #mbSave {color:var(--text);background:var(--panel-2);padding:9px;border:1px solid var(--line-2);border-radius:10px;cursor:pointer}
+  #mbDesk button:disabled {opacity:.55;cursor:wait}
+  #mbDesk #mbOn {background:#077956;color:white}
+  #mbDesk #mbOff {background:#b42337;color:white}
+  #mbDesk #mbMessage:not(:empty) {display:block;padding:10px 12px;background:var(--panel-2);border-left:3px solid #d99832;border-radius:6px;margin:12px 0}
+  #mbDesk details {border-top:1px solid var(--line);margin:12px 0}
+  #mbDesk summary {font-weight:650;padding:10px 0;cursor:pointer}
+  #mbDesk details div {padding:4px 0;font-size:13px}
+  #brokerWindows {padding-top:14px;border-top:1px solid var(--line)}
+</style>
 </head>
 <body>
 <dialog id="brokerPanel" aria-labelledby="brokerTitle">
     <button class="theme" id="brokerClose" type="button">Close</button>
     <small>AURATRADE · MT5</small><h2 id="brokerTitle">Broker Desk</h2>
-    <p>Use your own MT5 account, choose lot sizes and switch Auto-Execute on or off. Your broker password stays on your PC.</p>
-    <section id="brokerWindows" hidden>
+<section id="mbDesk">
+  <small class="mb-label">MOBILE · DEMO ONLY</small>
+  <div id="mbTools" hidden><strong id="mbProfile"></strong><button id="mbRefresh">Refresh</button><button id="mbLock">Lock</button></div>
+  <div id="mbUnlock">
+    <p>Control your own demo account from this phone. The host PC runs MT5 and must stay online.</p>
+    <label>AuraTrade pairing code<input type="password" id="mbCode" autocomplete="off" placeholder="Paste your personal code" spellcheck="false"></label>
+    <button id="mbEnter" class="broker-action">Unlock my profile</button>
+    <p>Pair your demo once in MT5 on the host PC. Use only the private AuraTrade code for your profile. Anyone with it can control that demo.</p>
+  </div>
+  <output role="status" id="mbMessage"></output>
+  <div id="mbAttach" hidden>
+    <p>Connect the demo already paired in MT5 on the host PC. Automation starts OFF. Never enter a broker password on this page.</p>
+    <button id="mbConnect" class="broker-action">Connect paired demo</button>
+  </div>
+  <div id="mbAccount" hidden>
+    <strong id="mbIdentity"></strong>
+    <div class="mb-metrics"><div>Balance<b id="mbBalance"></b></div><div>Equity<b id="mbEquity"></b></div></div>
+    <div id="mbStamp"></div>
+    <div class="mb-row"><strong>Auto-Execute</strong><b id="mbMode"></b></div>
+    <button class="broker-action" id="mbOff">Turn OFF · Stop new trades</button>
+    <p>OFF stops new signals. Existing positions and pending orders remain. Closing this page or locking your profile does not stop automation.</p>
+    <div id="mbRules"></div>
+    <div id="mbConfig">
+      <label>Signal symbol<select id="mbSymbol"></select></label>
+      <div class="mb-metrics">
+        <label>Exact MT5 symbol<input id="mbAlias" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <label>Lots<input id="mbLots" inputmode="decimal" placeholder="0.01" autocomplete="off"></label>
+      </div>
+      <button class="broker-action" id="mbSave">Validate &amp; save lot size</button>
+    </div>
+    <div id="mbEnable">
+      <label class="mb-check"><input type="checkbox" id="mbConfirm">Execute new signals on this demo account for the saved symbols and lots above.</label>
+      <button id="mbOn" class="broker-action">Turn ON · Demo only</button>
+    </div>
+    <details open><summary>Open positions · P&amp;L</summary><div id="mbPositions"></div></details>
+    <details><summary>Recent deals · 7 days</summary><div id="mbHistory"></div></details>
+    <details><summary>Automation activity</summary><div id="mbLog"></div></details>
+    <button id="mbDetach">Disconnect demo account</button>
+  </div>
+</section>
+    <section id="brokerWindows" hidden><small>OPTIONAL WINDOWS APP</small>
       <a class="broker-action" href="auratrade-broker://open" id="brokerOpen" rel="noreferrer">Open Broker Desk ↗</a>
       <p id="brokerHint">Opening the panel leaves your trading settings unchanged.</p>
       <small>FIRST TIME ON THIS PC?</small>
@@ -504,8 +567,8 @@
       <button id="brokerDownload" type="button" class="broker-action">Download for Windows · 167 MB</button>
       <output id="brokerProgress" role="status"></output>
     </section>
-    <p id="brokerMobile">Open this same invite on a Windows PC with MT5 for setup and trading controls. You can follow live signals here.</p>
-    <p>Check the account and lot size before enabling automation. Keep the Windows app and MT5 running to receive new signals.</p>
+
+
   </dialog>
 <div class="wrap" id="app"></div>
 <script>
@@ -551,6 +614,155 @@
     history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : ''));
   }
   function key() { if (mobileConfig) return mobileConfig.key; if (mobilePreviewKey) return mobilePreviewKey; try { return localStorage.getItem(KEY_LS) || ''; } catch (e) { return ''; } }
+  (function mobileControls(base, invite) {
+  const el=id=>document.getElementById(id);
+  const panel=el('brokerPanel'), msg=el('mbMessage');
+  const encode=new TextEncoder(), decode=new TextDecoder();
+  const b64=a=>btoa(String.fromCharCode(...new Uint8Array(a)));
+  const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+  let credentials=null, state=null, token=null, busy=false, generation=0;
+  const put=(id,text)=>{el(id).textContent=text;};
+  const visible=(id,v)=>{el(id).hidden=!v;};
+  const display=(v,c)=>v==null?'—':Number(v).toFixed(2)+' '+c;
+  const message=text=>{msg.textContent=text;};
+  const when=at=>new Date(at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  function list(id,rows){
+    el(id).replaceChildren(...rows.map(text=>{
+      const line=document.createElement('div');line.textContent=text;return line;
+    }));
+  }
+  async function exchange(body){
+    const {key,slot}=credentials;
+    const host=base();
+    if(!host || !invite())throw Error('Wait for the Live Desk connection.');
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const payload=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encode.encode('desk/1/request/'+slot)},
+      key,encode.encode(JSON.stringify(body)));
+    const packet=b64([...iv,...new Uint8Array(payload)]);
+    const stop=new AbortController();
+    const timer=setTimeout(()=>stop.abort(),body.action==='attach'?75000:28000);
+    try{
+      const response=await fetch(host+'/api/mobile-desk',{
+        method:'POST',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:stop.signal,
+        headers:{'Content-Type':'application/json','X-AuraTrade-Key':invite(),'bypass-tunnel-reminder':'1'},
+        body:JSON.stringify({slot,packet})
+      });
+      if(response.status===403)throw Error('Check your private profile code.');
+      if(!response.ok)throw Error('Host unavailable. Refresh to verify the actual status.');
+      const result=bytes((await response.json()).packet);
+      const decrypted=await crypto.subtle.decrypt({name:'AES-GCM',iv:result.slice(0,12),
+        additionalData:encode.encode('desk/1/response/'+slot+'/'+b64(iv))},key,result.slice(12));
+      return JSON.parse(decode.decode(decrypted));
+    }finally{clearTimeout(timer);}
+  }
+  function paint(s){
+    const changed=state?.version!==s.version;
+    state=s;
+    const a=s.account;
+    visible('mbUnlock',false);visible('mbAttach',!a);visible('mbAccount',!!a);visible('mbTools',true);
+    put('mbProfile','Private profile '+credentials.slot);
+    if(!a)return;
+    put('mbIdentity','MT5 demo · ending '+a.suffix);
+    put('mbBalance',display(a.balance,a.currency));
+    put('mbEquity',display(a.equity,a.currency));
+    put('mbStamp','Account updated '+when(s.at));
+    put('mbMode',s.enabled?'ON':'OFF');
+    el('mbMode').classList.toggle('mb-on',s.enabled);
+    visible('mbOff',s.enabled);visible('mbEnable',!s.enabled);
+    visible('mbConfig',!s.enabled);visible('mbDetach',!s.enabled);
+    if(changed){
+      el('mbConfirm').checked=false;
+      el('mbSymbol').replaceChildren(new Option('Select signal symbol',''),...s.symbols.map(x=>new Option(x,x)));
+      el('mbAlias').value='';el('mbLots').value='';
+    }
+    el('mbRules').replaceChildren();
+    for(const r of s.rules){
+      const line=document.createElement('div');
+      line.textContent=r.symbol+' → '+r.brokerSymbol+' · '+r.lots+' lots';
+      if(!s.enabled){
+        const b=document.createElement('button');
+        b.type='button';b.textContent='Remove';b.disabled=busy;
+        b.onclick=()=>run({action:'remove',symbol:r.symbol});
+        line.append(b);
+      }
+      el('mbRules').append(line);
+    }
+    if(!s.rules.length)put('mbRules','Save a lot size for each symbol you want to trade.');
+    list('mbPositions',s.positions==null?['Positions unavailable']:s.positions.length?s.positions.map(p=>
+      p.symbol+' · '+p.side+' '+p.lots+' · '+display(p.profit,a.currency)):['No open positions']);
+    list('mbHistory',s.history==null?['History unavailable']:s.history.length?s.history.map(p=>
+      new Date(p.at).toLocaleDateString()+' · '+p.symbol+' · '+p.side+' '+p.lots+' · '+display(p.profit,a.currency)):['No recent deals']);
+    list('mbLog',s.activity.map(row=>when(row.at)+' · '+row.message));
+  }
+  function lock(){
+    generation++;
+    credentials=state=token=null;busy=false;
+    for(const id of ['mbCode','mbLots','mbAlias'])el(id).value='';
+    for(const id of ['mbConfirm'])el(id).checked=false;
+    for(const id of ['mbPositions','mbHistory','mbRules','mbLog','mbProfile','mbIdentity','mbEquity','mbBalance','mbStamp','mbMode'])put(id,'');
+    panel.querySelectorAll('#mbDesk button').forEach(b=>{b.disabled=false;});
+    visible('mbUnlock',true);visible('mbAttach',false);visible('mbAccount',false);visible('mbTools',false);message('');
+  }
+  async function run(d,quiet=false){
+    if(busy)return;
+    const current=generation;
+    busy=true;
+    if(!quiet)message(d.action==='attach'?'Connecting to the host MT5 terminal…':'Checking with the host…');
+    const disabled=value=>panel.querySelectorAll('#mbDesk button:not(#mbLock)').forEach(b=>{b.disabled=value;});
+    disabled(true);
+    try{
+      if(!credentials){
+        if(d.action!=='status')return;
+        const code=el('mbCode').value.trim();
+        el('mbCode').value='';
+        if(!/^[123][.][A-Za-z0-9_-]{43}$/.test(code))throw Error('Enter your individual code from the host PC.');
+        const raw=bytes(code.slice(2).replace(/-/g,'+').replace(/_/g,'/')+'=');
+        const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);
+        if(generation!==current)return;
+        credentials={key,slot:code[0]};
+      }
+      const result=await exchange({...d,nonce:token,version:state?.version});
+      if(generation!==current)return;
+      if(result.error){
+        if(d.action!=='status'){
+          const update=await exchange({action:'status'});
+          if(generation!==current)return;
+          if(update.state){token=update.nonce;paint(update.state);}
+        }
+        throw Error(result.error);
+      }
+      token=result.nonce;
+      paint(result.state);
+      if(!quiet || msg.dataset.offline==='yes')message(d.action==='save'?'Lot size verified by MT5.':'');
+      msg.dataset.offline='no';
+    }catch(e){
+      if(generation!==current)return;
+      if(!state)credentials=null;
+      msg.dataset.offline='yes';
+      message(e.name==='Error'&&!(e instanceof TypeError)?e.message:'Connection interrupted. Last status may be stale. Refresh before retrying.');
+    }finally{
+      if(current===generation){busy=false;disabled(false);}
+    }
+  }
+  panel.addEventListener('close',lock);
+  el('mbLock').onclick=lock;
+  el('mbEnter').onclick=el('mbRefresh').onclick=()=>run({action:'status'});
+  el('mbConnect').onclick=()=>run({action:'attach'});
+  el('mbSymbol').onchange=()=>{
+    const symbol=el('mbSymbol').value;
+    const match=state.rules.find(r=>r.symbol===symbol);
+    el('mbAlias').value=match?.brokerSymbol||symbol;
+    el('mbLots').value=match?.lots||'';
+  };
+  el('mbSave').onclick=()=>run({action:'save',symbol:el('mbSymbol').value,brokerSymbol:el('mbAlias').value.trim(),lots:el('mbLots').value.trim()});
+  el('mbOn').onclick=()=>{
+    if(!el('mbConfirm').checked||!state.rules.length)return message('Save a lot size and confirm demo automation first.');
+    run({action:'on',confirm:true});
+  };
+  el('mbOff').onclick=()=>run({action:'off'});
+  el('mbDetach').onclick=()=>run({action:'disconnect'});
+  setInterval(()=>{if(panel.open&&!document.hidden&&credentials&&state?.account&&!busy)run({action:'status'},true);},20000);
+})(() => typeof serverBase === 'string' ? serverBase : location.origin, key);
   (function connectBrokerDesk(build, route, key) {
   const byId = id => document.getElementById(id);
   const panel = byId('brokerPanel');
@@ -558,7 +770,7 @@
   const status = byId('brokerProgress');
   const isWindows = /Win/i.test(navigator.userAgentData?.platform || navigator.platform);
   byId('brokerWindows').hidden = !isWindows;
-  byId('brokerMobile').hidden = isWindows;
+
   document.addEventListener('click', event => {
     if (event.target.closest?.('#brokerBtn')) panel.showModal();
   });
