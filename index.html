@@ -676,7 +676,7 @@
     var probeGeneration = checkGeneration;
     try {
       var needsSnapshot = MOBILE_SHELL && (startup || !currentBase);
-      var r = await fetchT(base + (needsSnapshot ? '/api/signals' : '/api/ping'), needsSnapshot ? 20000 : 15000, needsSnapshot ? { 'X-AuraTrade-Key': KEY } : null, needsSnapshot ? function (rows) {
+      var r = await fetchT(base + (needsSnapshot ? '/api/signals' : '/api/ping'), needsSnapshot ? 8000 : 15000, needsSnapshot ? { 'X-AuraTrade-Key': KEY } : null, needsSnapshot ? function (rows) {
         if (KEY === probeKey && checkGeneration === probeGeneration) showSnapshotPreview(base, rows);
       } : null);
       if (KEY !== probeKey || checkGeneration !== probeGeneration) return false;
@@ -759,9 +759,17 @@
       var pending = 0;
       var discovered = false;
       var settled = false;
+      var nextLookup = null;
       var generation = checkGeneration;
+      function settle(base) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(nextLookup);
+        if (base && typeof cancelMobileProbes === 'function') cancelMobileProbes(base);
+        done(base);
+      }
       function finish() {
-        if (!settled && discovered && !pending) { settled = true; done(null); }
+        if (generation !== checkGeneration || (discovered && !pending)) settle(null);
       }
       function probe(urls) {
         if (settled || generation !== checkGeneration) return;
@@ -771,12 +779,19 @@
           seen[base] = true;
           pending++;
           alive(base, true).then(function (ok) {
-            if (ok && !settled) {
-              settled = true;
-              if (typeof cancelMobileProbes === 'function') cancelMobileProbes(base);
-              done(base);
-            }
+            if (ok && generation === checkGeneration) settle(base);
           }).catch(function () {}).then(function () { pending--; finish(); });
+        });
+      }
+      function refreshAddresses() {
+        if (settled || generation !== checkGeneration) { finish(); return; }
+        pending++;
+        readBeacon(probe).then(probe).catch(function () {}).then(function () {
+          pending--;
+          discovered = true;
+          finish();
+          // A new route can be published while the original snapshot is still downloading.
+          if (!settled && MOBILE_SHELL) nextLookup = setTimeout(refreshAddresses, 6000);
         });
       }
       // Only a fresh, signature-verified saved beacon can supply a shortcut.
@@ -785,13 +800,7 @@
         var saved = keptBeacon();
         return saved ? verifyUrls(saved) : [];
       }).then(probe).catch(function () {}).then(function () { pending--; finish(); });
-      readBeacon(probe).then(function (urls) {
-        probe(urls);
-
-      }).catch(function () {}).then(function () {
-        discovered = true;
-        finish();
-      });
+      refreshAddresses();
     });
   }
 
