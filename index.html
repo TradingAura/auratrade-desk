@@ -52,6 +52,10 @@
   <p>Full Desk data is still loading.</p>
   <ul id="snapshot-preview-rows"></ul>
 </aside>
+<details id="connection-check" style="display:none;position:fixed;bottom:12px;right:12px;z-index:4;max-width:calc(100% - 24px);padding:10px 12px;border-radius:10px;background:#151c2a;color:#e3e9f5;font-size:13px">
+  <summary>Connection check</summary>
+  <pre id="connection-log" style="margin:8px 0 0;max-height:35vh;overflow:auto;white-space:pre-wrap"></pre>
+</details>
 <script>
 (function () {
   'use strict';
@@ -140,13 +144,13 @@
   var connectionStartedAt = Date.now();
   var connectionLog = [];
   var diagnosticMode = new URLSearchParams(location.search).get('diagnostics') === '1';
+  var diagnosticPanel = document.getElementById('connection-check');
+  if (diagnosticMode && diagnosticPanel) { diagnosticPanel.style.display = 'block'; diagnosticPanel.open = true; }
   function connectionTrace(label) {
-    if (!diagnosticMode) return;
     connectionLog.push(((Date.now() - connectionStartedAt) / 1000).toFixed(1) + 's ' + label);
     if (connectionLog.length > 18) connectionLog.shift();
-    var panel = document.getElementById('connection-check');
     var output = document.getElementById('connection-log');
-    if (panel && output) { panel.style.display = 'block'; panel.open = true; output.textContent = connectionLog.join(String.fromCharCode(10)); }
+    if (output) output.textContent = connectionLog.join(String.fromCharCode(10));
   }
   function connectionLabel(url) {
     if (url.indexOf('textdb.dev') >= 0) return 'Address lookup A';
@@ -173,6 +177,20 @@
   var mobileShellReady = false;
   var mobileShellConnected = false;
   var mobileRefresh = null;
+  var mobileWaitTimer = null;
+  var mobileWaitExpired = false;
+  function resetMobileWait() {
+    clearTimeout(mobileWaitTimer);
+    mobileWaitTimer = null;
+    mobileWaitExpired = false;
+  }
+  function showMobileRecovery(message) {
+    mobileWaitExpired = true;
+    st.textContent = message;
+    sp.style.display = 'none';
+    retry.style.display = 'inline-block';
+    if (diagnosticPanel) diagnosticPanel.style.display = 'block';
+  }
   function prepareMobileShell() {
     if (!MOBILE_SHELL || mobileShellStarted) return;
     mobileShellStarted = true;
@@ -713,6 +731,8 @@
   }
 
   function revealDesk() {
+    resetMobileWait();
+    if (!diagnosticMode && diagnosticPanel) diagnosticPanel.style.display = 'none';
     frame.style.display = 'block';
     shade.style.display = 'none';
   }
@@ -721,12 +741,25 @@
     if (MOBILE_SHELL && savedMobileViewShown) { fastPoll(true); return; }
     shade.style.display = 'grid';
     frame.style.display = 'none';
+    if (MOBILE_SHELL) {
+      showMobileRecovery('The live address did not respond. The desk will keep trying automatically.');
+      return;
+    }
     sp.style.display = 'none';
     retry.style.display = 'inline-block';
     st.innerHTML = message;
   }
 
   function searching(message) {
+    if (MOBILE_SHELL && !currentBase && !savedMobileViewShown) {
+      if (mobileWaitExpired) return;
+      if (mobileWaitTimer === null) mobileWaitTimer = setTimeout(function () {
+        mobileWaitTimer = null;
+        if (!mobileShellConnected && !savedMobileViewShown) {
+          showMobileRecovery('Live data is taking longer than usual. The desk will keep trying automatically.');
+        }
+      }, 12000);
+    }
     st.textContent = message;
     sp.style.display = 'block';
     retry.style.display = 'none';
@@ -869,6 +902,11 @@
     if (MOBILE_SHELL && savedMobileViewShown) { fastPoll(true); return; }
     shade.style.display = 'grid';
     frame.style.display = 'none';
+    if (MOBILE_SHELL) {
+      showMobileRecovery('Switching to a verified live address. The desk will keep trying automatically.');
+      fastPoll(true);
+      return;
+    }
     sp.style.display = 'block';
     retry.style.display = 'none';
     st.textContent = 'Desk is moving to a fresh address — reconnecting by itself…';
@@ -929,7 +967,15 @@
     }
   }
 
-  retry.addEventListener('click', function () { searching('Looking again…'); check(true); });
+  retry.addEventListener('click', function () {
+    if (MOBILE_SHELL && !currentBase) {
+      checkGeneration++;
+      cancelMobileProbes('');
+      resetMobileWait();
+    }
+    searching('Looking again…');
+    check(true);
+  });
   // A phone that was asleep wakes with a stale frame; re-resolve on return.
   document.addEventListener('visibilitychange', function () { if (!document.hidden) check(false); });
 
@@ -1065,6 +1111,7 @@
    */
   async function start(k) {
     KEY = k;
+    resetMobileWait();
     var startGeneration = checkGeneration;
     if (recheckTimer) clearInterval(recheckTimer);
     prepareMobileShell();

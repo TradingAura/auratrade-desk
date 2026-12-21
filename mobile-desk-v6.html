@@ -2909,9 +2909,9 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
     var stale = health && health.data && health.data.stale;
     var dotCls = es && es.readyState === 1 ? (stale ? 'stale' : 'live') : 'off';
     var dotTxt = es && es.readyState === 1 && !mobileStreamDown ? (stale ? 'FEED STALE' : 'LIVE') : 'RECONNECTING…';
-    if (mobileStreamDown) {
+    if (mobileStreamDown || !es || es.readyState !== 1) {
       dotCls = 'stale';
-      dotTxt = stale ? 'FEED STALE' : (Date.now() - mobileHttpAt < 150000 ? 'HTTP UPDATES' : 'RECONNECTING…');
+      dotTxt = stale ? 'FEED STALE' : (mobileHttpAt && Date.now() - mobileHttpAt < 45000 ? 'HTTP UPDATES' : 'RECONNECTING…');
     }
     var wantNotifChip = !notifAsked && (embedded
       ? (parentNotif === 'default')
@@ -3197,15 +3197,24 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
   const controller = new AbortController();
   const source = new EventTarget();
   source.readyState = 0;
+  // A slow tunnel can deliver the first snapshot in chunks. Bound the total
+  // wait separately from the idle timer, as the launcher's HTTP snapshot does.
+  const startupDeadline = setTimeout(fail, 120000);
   let timeout;
   source.close = () => {
     source.readyState = 2;
+    clearTimeout(startupDeadline);
     clearTimeout(timeout);
     controller.abort();
   };
+  function fail() {
+    if (source.readyState === 2) return;
+    source.close();
+    source.onerror?.();
+  }
   function watchdog() {
     clearTimeout(timeout);
-    timeout = setTimeout(() => controller.abort(), source.readyState === 1 ? 55000 : 18000);
+    timeout = setTimeout(fail, source.readyState === 1 ? 55000 : 18000);
   }
   async function read() {
     watchdog();
@@ -3213,7 +3222,9 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
       headers: { 'X-AuraTrade-Key': token, 'bypass-tunnel-reminder': '1', Accept: 'text/event-stream' },
       redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal
     });
+    if (source.readyState === 2) return;
     if (!r.ok || !r.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('Stream unavailable');
+    watchdog();
     const reader = r.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
@@ -3233,19 +3244,16 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
         if (source.readyState === 0) {
           if (type !== 'snapshot' || !Array.isArray(JSON.parse(data))) throw new Error('Missing initial snapshot');
           source.readyState = 1;
+          clearTimeout(startupDeadline);
           source.onopen?.();
         }
         if (source.readyState === 2) return;
         source.dispatchEvent(new MessageEvent(type, {data}));
       }
-      if (source.readyState === 1) watchdog();
+      if (source.readyState !== 2 && part.value.byteLength) watchdog();
     }
   }
-  read().catch(() => {
-    if (source.readyState === 2) return;
-    source.close();
-    source.onerror?.();
-  });
+  read().catch(fail);
   return source;
 }
   function stream() {
@@ -3265,6 +3273,7 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
     var snapTimer = setTimeout(loadFallback, 2000);
     es = openDeskStream(serverBase, key());
     var activeStream = es;
+    if (deskDataLoaded) reportMobileStreamFailure();
     es.addEventListener('snapshot', function (ev) {
       if (es !== activeStream) return;
       clearTimeout(snapTimer);
@@ -3429,6 +3438,7 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
     }
     mobileConfig = d;
     serverBase = d.base;
+    mobileHttpAt = Date.now();
     boot();
     mobileConfig.snapshot = null;
   });
