@@ -1031,7 +1031,7 @@
       checkGeneration++;
       cancelMobileProbes('');
       KEY = d.key.trim();
-      try { localStorage.setItem(KEY_LS, KEY); } catch (e) {}
+      rememberAccessKey(KEY);
       resetMobileShell();
       start(KEY).catch(function () { stall(sawResponse ? DESK_DOWN : CANNOT_REACH); });
       return;
@@ -1080,6 +1080,42 @@
     var bk = 'auratrade-' + sha256HexJs('auratrade-beacon:' + k).slice(0, 24);
     return ['https://textdb.dev/api/data/' + bk, 'https://textdb.online/' + bk];
   }
+  function readAccessKey() {
+    // The current tab can have a newer key if the durable store refused a write.
+    try {
+      var tabKey = history.state && history.state[KEY_LS];
+      if (typeof tabKey === 'string' && tabKey) return tabKey;
+    } catch (e) {}
+    try {
+      var sessionKey = sessionStorage.getItem(KEY_LS);
+      if (sessionKey) return sessionKey;
+    } catch (e) {}
+    try { return localStorage.getItem(KEY_LS) || ''; } catch (e) { return ''; }
+  }
+  function rememberAccessKey(key) {
+    var remembered = false;
+    try {
+      localStorage.setItem(KEY_LS, key);
+      remembered = localStorage.getItem(KEY_LS) === key;
+    } catch (e) {}
+    try {
+      if (remembered) sessionStorage.removeItem(KEY_LS);
+      else {
+        sessionStorage.setItem(KEY_LS, key);
+        remembered = sessionStorage.getItem(KEY_LS) === key;
+      }
+    } catch (e) {}
+    try {
+      var state = history.state;
+      if (!remembered || (state && state[KEY_LS])) {
+        var nextState = Object.assign({}, state);
+        if (remembered) delete nextState[KEY_LS];
+        else nextState[KEY_LS] = key;
+        history.replaceState(nextState, '');
+      }
+    } catch (e) {}
+    return readAccessKey() === key;
+  }
   function askKeyThenStart() {
     sp.style.display = 'none';
     retry.style.display = 'none';
@@ -1093,7 +1129,7 @@
     var submit = function () {
       var v = (document.getElementById('kIn').value || '').trim();
       if (!v) return;
-      try { localStorage.setItem(KEY_LS, v); } catch (e) {}
+      rememberAccessKey(v);
       go.remove();
       start(v)['catch'](function () { stall(sawResponse ? DESK_DOWN : CANNOT_REACH); });
     };
@@ -1153,23 +1189,18 @@
       var arrived = (h.get('key') || q.get('key') || '').trim();
       if (arrived) {
         k = arrived;
-        var remembered = false;
-        try {
-          localStorage.setItem(KEY_LS, k);
-          remembered = localStorage.getItem(KEY_LS) === k;
-        } catch (e) {}
-        // Remove the key from the HTTP query. If storage is blocked, keep it
-        // in the fragment so refreshing this invite still opens the desk.
+        var remembered = rememberAccessKey(k);
+        // Keep the original invite in the fragment if every storage option fails.
         q.delete('key');
         if (remembered) h.delete('key');
         else h.set('key', k);
         var rest = h.toString();
         try {
-          history.replaceState(null, '', location.pathname
+          history.replaceState(history.state, '', location.pathname
             + (q.toString() ? '?' + q : '') + (rest ? '#' + rest : ''));
         } catch (e) {}
       }
-      if (!k) { try { k = localStorage.getItem(KEY_LS) || ''; } catch (e) { k = ''; } }
+      if (!k) k = readAccessKey();
     }
     /**
      * Opened inside an app's own viewer? Say so before anything is tried. The
