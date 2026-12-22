@@ -194,7 +194,7 @@
   function prepareMobileShell() {
     if (!MOBILE_SHELL || mobileShellStarted) return;
     mobileShellStarted = true;
-    frame.src = 'mobile-desk-v7.html';
+    frame.src = 'mobile-desk-v8.html';
   }
   function connectMobileShell() {
     if (!mobileShellReady || !currentBase || mobileShellConnected) return;
@@ -1038,6 +1038,7 @@
     }
     if (MOBILE_SHELL && d.type === 'mobile-snapshot' && currentBase && d.base === currentBase) { saveMobileView(d.snapshot); return; }
     if (MOBILE_SHELL && d.type === 'mobile-stream-ready' && currentBase && d.base === currentBase) {
+      connectionTrace('Live stream restored');
       stopMobileRefresh();
       return;
     }
