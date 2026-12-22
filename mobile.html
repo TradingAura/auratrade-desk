@@ -138,6 +138,7 @@
     if (!saved) return;
     savedMobileViewShown = true;
     revealDesk();
+    if (diagnosticPanel) diagnosticPanel.style.display = 'block';
     frame.contentWindow.postMessage({ auratrade: true, type: 'mobile-preview', key: KEY, snapshot: saved.snapshot, at: saved.at }, location.origin);
     connectionTrace('Saved view shown; fresh data pending');
   }
@@ -167,6 +168,108 @@
     });
   }
 
+  function openDeskStream(base, token, fetchOnly = false) {
+  if (typeof ReadableStream === 'undefined' || typeof EventTarget === 'undefined' ||
+      typeof AbortController === 'undefined' || typeof TextDecoder === 'undefined') {
+    if (fetchOnly) return null;
+    return new EventSource(base + '/api/stream?key=' + encodeURIComponent(token));
+  }
+  const controller = new AbortController();
+  const source = new EventTarget();
+  source.readyState = 0;
+  // A slow tunnel can deliver the first snapshot in chunks. Bound the total
+  // wait separately from the idle timer, as the launcher's HTTP snapshot does.
+  const startupDeadline = setTimeout(fail, 120000);
+  let timeout;
+  source.close = () => {
+    source.readyState = 2;
+    clearTimeout(startupDeadline);
+    clearTimeout(timeout);
+    controller.abort();
+  };
+  function fail() {
+    if (source.readyState === 2) return;
+    source.close();
+    if (source.onerror) source.onerror();
+  }
+  function watchdog() {
+    clearTimeout(timeout);
+    timeout = setTimeout(fail, source.readyState === 1 ? 55000 : 18000);
+  }
+  async function read() {
+    watchdog();
+    const r = await fetch(base + '/api/stream', {
+      headers: { 'X-AuraTrade-Key': token, 'bypass-tunnel-reminder': '1', Accept: 'text/event-stream' },
+      redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal
+    });
+    if (source.readyState === 2) return;
+    if (!r.ok || !(r.headers.get('content-type') || '').startsWith('text/event-stream')) throw new Error('Stream unavailable');
+    watchdog();
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (source.readyState !== 2) {
+      const part = await reader.read();
+      if (part.done) throw new Error('Stream ended');
+      if (source.readyState === 2) return;
+      buffer += decoder.decode(part.value, {stream:true});
+      if (buffer.length > 16000000) throw new Error('Event too large');
+      let end;
+      while ((end = /\r?\n\r?\n/.exec(buffer))) {
+        const lines = buffer.slice(0,end.index).split(/\r?\n/);
+        buffer = buffer.slice(end.index + end[0].length);
+        const eventLine = lines.find(s => s.startsWith('event:'));
+        if (!eventLine) continue;
+        const type = eventLine.slice(6).trim();
+        if (!['snapshot','signal','outcome','pnl'].includes(type)) continue;
+        const data = lines.filter(s => s.startsWith('data:')).map(s => s.slice(5).trimStart()).join('\n');
+        if (source.readyState === 0) {
+          if (type !== 'snapshot' || !Array.isArray(JSON.parse(data))) throw new Error('Missing initial snapshot');
+          source.readyState = 1;
+          clearTimeout(startupDeadline);
+          if (source.onopen) source.onopen();
+        }
+        if (source.readyState === 2) return;
+        source.dispatchEvent(new MessageEvent(type, {data}));
+      }
+      if (source.readyState !== 2 && part.value.byteLength) watchdog();
+    }
+  }
+  read().catch(fail);
+  return source;
+}
+  function probeMobileStream(base, key) {
+    var url = base + '/api/stream';
+    var previous = mobileProbeControllers[url];
+    if (previous && previous.key === key) return previous.pending;
+    if (previous) previous.abort();
+    var probe = { key: key };
+    probe.pending = new Promise(function (done) {
+      var stream = openDeskStream(base, key, true);
+      if (!stream) { done(null); return; }
+      probe.abort = function () { finish(null, 'cancelled'); };
+      mobileProbeControllers[url] = probe;
+      connectionTrace('Live stream snapshot started');
+      var finished = false;
+      function finish(snapshot, detail) {
+        if (finished) return;
+        finished = true;
+        stream.close();
+        if (mobileProbeControllers[url] === probe) delete mobileProbeControllers[url];
+        connectionTrace('Live stream snapshot ' + detail);
+        done(snapshot);
+      }
+      stream.addEventListener('snapshot', function (event) {
+        try {
+          var snapshot = JSON.parse(event.data);
+          if (Array.isArray(snapshot)) { finish(snapshot, 'complete'); return; }
+        } catch (e) {}
+        finish(null, 'invalid');
+      });
+      stream.onerror = function () { finish(null, 'unavailable'); };
+    });
+    return probe.pending;
+  }
   var st = document.getElementById('st');
   var sp = document.getElementById('sp');
   var shade = document.getElementById('shade');
@@ -255,12 +358,44 @@
     var session = mobileRefresh;
     mobileRefresh = null;
     clearTimeout(session.timer);
+    clearTimeout(session.backupTimer);
     if (session.controller) session.controller.abort();
+    if (session.backup) {
+      var streamProbe = mobileProbeControllers[session.backup + '/api/stream'];
+      if (streamProbe) streamProbe.abort();
+    }
+  }
+
+  async function recoverMobileStream(session) {
+    var key = KEY;
+    var generation = checkGeneration;
+    try {
+      var routes = await readBeacon();
+      if (mobileRefresh !== session || key !== KEY || generation !== checkGeneration) return;
+      var backup = routes.find(function (base) {
+        return base !== session.base && !(failedFrames[base] > Date.now());
+      });
+      if (!backup) return;
+      session.backup = backup;
+      var snapshot = await probeMobileStream(backup, key);
+      if (!Array.isArray(snapshot) || mobileRefresh !== session || key !== KEY || generation !== checkGeneration) return;
+      checkGeneration++;
+      cancelMobileProbes('');
+      failedFrames[session.base] = Date.now() + 60000;
+      mobileSnapshots[backup] = snapshot;
+      connectionTrace('Switching to a verified backup stream');
+      show(backup);
+    } catch (e) {
+      connectionTrace('Backup stream check unavailable');
+    } finally {
+      session.backup = null;
+      if (mobileRefresh === session) session.backupTimer = setTimeout(function () { recoverMobileStream(session); }, 45000);
+    }
   }
 
   function startMobileRefresh(base) {
     if (mobileRefresh) return;
-    var session = { timer: null, controller: null };
+    var session = { base: base, timer: null, controller: null, backup: null };
     var url = base + '/api/signals';
     mobileRefresh = session;
     async function refresh() {
@@ -283,6 +418,7 @@
       }
     }
     refresh();
+    session.backupTimer = setTimeout(function () { recoverMobileStream(session); }, 30000);
   }
 
   /**
@@ -521,7 +657,7 @@
         settled = true;
         clearTimeout(timer);
         if (probeControllers && probeControllers[url] === ctl) delete probeControllers[url];
-        connectionTrace(requestLabel + (fn === reject ? ' failed' : (value && value.ok ? ' complete' : ' unavailable')));
+        connectionTrace(requestLabel + (fn === reject ? ' failed' : (value && value.ok ? ' complete' : ' unavailable (HTTP ' + value.status + ')')));
         fn(value);
       };
       var no = function (e) { finish(reject, e); };
@@ -540,7 +676,7 @@
       var ok = function (r) {
         if (settled) return;
         sawResponse = true;
-        if (!r.ok) { finish(resolve, { ok: false, data: null }); return; }
+        if (!r.ok) { finish(resolve, { ok: false, data: null, status: r.status }); return; }
         try {
           var body = isSnapshot && r.body && typeof r.body.getReader === 'function' && typeof TextDecoder === 'function'
             ? readSnapshot(r) : r.json();
@@ -688,22 +824,31 @@
   }
 
   // A candidate must actually be OUR server before anyone is sent there.
-  async function alive(base, startup) {
+  async function alive(base, startup, raceActive) {
     if (failedFrames[base] > Date.now()) return false;
     var probeKey = KEY;
     var probeGeneration = checkGeneration;
+    function isCurrent() {
+      return KEY === probeKey && checkGeneration === probeGeneration && (!raceActive || raceActive());
+    }
     try {
       var needsSnapshot = MOBILE_SHELL && (startup || !currentBase);
-      var r = await fetchT(base + (needsSnapshot ? '/api/signals' : '/api/ping'), needsSnapshot ? 8000 : 15000, needsSnapshot ? { 'X-AuraTrade-Key': KEY } : null, needsSnapshot ? function (rows) {
-        if (KEY === probeKey && checkGeneration === probeGeneration) showSnapshotPreview(base, rows);
-      } : null);
-      if (KEY !== probeKey || checkGeneration !== probeGeneration) return false;
+      var r = await fetchT(base + (needsSnapshot ? '/api/signals' : '/api/ping'), needsSnapshot ? 20000 : 15000, needsSnapshot ? { 'X-AuraTrade-Key': probeKey } : null, needsSnapshot ? function (rows) {
+        if (isCurrent()) showSnapshotPreview(base, rows);
+      } : null).catch(function () { return null; });
+      if (!isCurrent()) return false;
       if (needsSnapshot) {
-        if (!r.ok || !Array.isArray(r.data)) return false;
-        mobileSnapshots[base] = r.data;
+        if (r && (r.status === 401 || r.status === 403)) return false;
+        var snapshot = r && r.ok && Array.isArray(r.data) ? r.data : await probeMobileStream(base, probeKey);
+        if (!isCurrent()) return false;
+        if (!Array.isArray(snapshot)) {
+          if (previewBase === base) clearSnapshotPreview();
+          return false;
+        }
+        mobileSnapshots[base] = snapshot;
         return true;
       }
-      if (!r.ok) return false;
+      if (!r || !r.ok) return false;
       var d = r.data;
       return !!(d && d.service === 'auratrade');
     } catch (e) {
@@ -732,7 +877,9 @@
 
   function revealDesk() {
     resetMobileWait();
-    if (!diagnosticMode && diagnosticPanel) diagnosticPanel.style.display = 'none';
+    if (!diagnosticMode && diagnosticPanel && !diagnosticPanel.open && !savedMobileViewShown && !mobileRefresh) {
+      diagnosticPanel.style.display = 'none';
+    }
     frame.style.display = 'block';
     shade.style.display = 'none';
   }
@@ -811,7 +958,7 @@
           if (seen[base]) return;
           seen[base] = true;
           pending++;
-          alive(base, true).then(function (ok) {
+          alive(base, true, function () { return !settled; }).then(function (ok) {
             if (ok && generation === checkGeneration) settle(base);
           }).catch(function () {}).then(function () { pending--; finish(); });
         });
@@ -978,6 +1125,7 @@
   });
   // A phone that was asleep wakes with a stale frame; re-resolve on return.
   document.addEventListener('visibilitychange', function () { if (!document.hidden) check(false); });
+  window.addEventListener('online', function () { check(true); });
 
   /**
    * THE STABLE HALF OF THE DESK. This page's address never changes; the
@@ -1043,6 +1191,7 @@
       return;
     }
     if (MOBILE_SHELL && d.type === 'route-error' && currentBase && d.base === currentBase) {
+      if (diagnosticPanel) diagnosticPanel.style.display = 'block';
       connectionTrace('Live stream interrupted; refreshing on the current connection');
       startMobileRefresh(currentBase);
       return;
