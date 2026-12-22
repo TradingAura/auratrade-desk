@@ -1180,6 +1180,7 @@
       cancelMobileProbes('');
       KEY = d.key.trim();
       rememberAccessKey(KEY);
+      browserAccessKey(KEY, true);
       resetMobileShell();
       start(KEY).catch(function () { stall(sawResponse ? DESK_DOWN : CANNOT_REACH); });
       return;
@@ -1265,22 +1266,75 @@
     } catch (e) {}
     return readAccessKey() === key;
   }
+  function browserAccessKey(key, replace) {
+    // IndexedDB can retain access across tabs when Web Storage is unavailable.
+    return new Promise(function (done) {
+      var database = null;
+      var transaction = null;
+      var finished = false;
+      var writing = typeof key === 'string' && !!key;
+      var deadline = setTimeout(function () {
+        finish('');
+        try { if (transaction) transaction.abort(); } catch (e) {}
+      }, 2000);
+      function finish(value) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(deadline);
+        if (database) database.close();
+        done(value);
+      }
+      function failed() { finish(''); }
+      try {
+        var request = window.indexedDB.open('auratrade-desk-access', 1);
+        request.onerror = failed;
+        request.onblocked = failed;
+        request.onupgradeneeded = function () { request.result.createObjectStore('access'); };
+        request.onsuccess = function () {
+          database = request.result;
+          if (finished) { database.close(); return; }
+          database.onversionchange = function () { database.close(); };
+          try {
+            transaction = database.transaction('access', writing ? 'readwrite' : 'readonly');
+            transaction.onerror = failed;
+            transaction.onabort = failed;
+            var store = transaction.objectStore('access');
+            var storedKey = '';
+            transaction.oncomplete = function () { finish(storedKey); };
+            if (writing && replace) store.put(key, KEY_LS);
+            else {
+              var read = store.get(KEY_LS);
+              read.onsuccess = function () {
+                storedKey = typeof read.result === 'string' ? read.result : '';
+                if (writing && !storedKey) store.put(key, KEY_LS);
+              };
+            }
+          } catch (e) { failed(); }
+        };
+      } catch (e) { failed(); }
+    });
+  }
+  function openDeskWithKey(key) {
+    start(key)['catch'](function () { stall(sawResponse ? DESK_DOWN : CANNOT_REACH); });
+  }
   function askKeyThenStart() {
     sp.style.display = 'none';
     retry.style.display = 'none';
-    st.innerHTML = 'Open your private invite link, or enter your access key:' +
-      '<div style="margin-top:10px"><input id="kIn" type="password" placeholder="Access key" autocomplete="off" ' +
-      'style="width:100%;max-width:300px;background:#151b28;border:1px solid #232c3e;color:#dbe2ef;border-radius:10px;padding:10px 12px;font-size:14px"></div>';
+    st.innerHTML = 'Open your private Desk invite to connect this browser.' +
+      '<details id="key-setup" style="margin-top:12px"><summary style="cursor:pointer">Use an access key</summary>' +
+      '<div style="margin-top:10px"><input id="kIn" type="password" aria-label="Access key" placeholder="Access key" autocomplete="off" ' +
+      'style="width:100%;max-width:300px;background:#151b28;border:1px solid #232c3e;color:#dbe2ef;border-radius:10px;padding:10px 12px;font-size:14px"></div></details>';
     var go = document.createElement('button');
     go.textContent = 'Open the desk';
     go.style.display = 'inline-block';
-    st.appendChild(go);
+    document.getElementById('key-setup').appendChild(go);
     var submit = function () {
       var v = (document.getElementById('kIn').value || '').trim();
       if (!v) return;
       rememberAccessKey(v);
+      browserAccessKey(v, true);
       go.remove();
-      start(v)['catch'](function () { stall(sawResponse ? DESK_DOWN : CANNOT_REACH); });
+      openDeskWithKey(v);
     };
     go.onclick = submit;
     document.getElementById('kIn').addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
@@ -1361,8 +1415,16 @@
       if (tip) tip.innerHTML = 'Opened inside another app? Tap <b>\u22ee</b> at the top right and choose ' +
         '<b>Open in browser</b>, or save this file and open it with Chrome.';
     }
-    if (k) start(k)['catch'](function () { stall(sawResponse ? DESK_DOWN : CANNOT_REACH); });
-    else askKeyThenStart();
+    if (k) {
+      if (!KEY_BAKED) browserAccessKey(k, Boolean(arrived));
+      openDeskWithKey(k);
+    } else {
+      browserAccessKey().then(function (saved) {
+        if (!saved) { askKeyThenStart(); return; }
+        rememberAccessKey(saved);
+        openDeskWithKey(saved);
+      });
+    }
     try {
       if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js')['catch'](function () {});
     } catch (e) {}
