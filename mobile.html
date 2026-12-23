@@ -823,6 +823,54 @@
     });
   }
 
+  function fetchMobileSnapshot(base, key, isCurrent, onPreview) {
+    return new Promise(function (done) {
+      var httpUrl = base + '/api/signals';
+      var streamUrl = base + '/api/stream';
+      var httpDone = false;
+      var streamDone = false;
+      var streamStarted = false;
+      var settled = false;
+      var streamProbe = null;
+      var http = fetchT(httpUrl, 20000, { 'X-AuraTrade-Key': key }, onPreview);
+      var httpProbe = mobileProbeControllers[httpUrl];
+      var timer = setTimeout(startStream, 6000);
+
+      function finish(snapshot) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (!httpDone && httpProbe) httpProbe.abort();
+        if (!streamDone && streamProbe) streamProbe.abort();
+        done(snapshot);
+      }
+      function streamResult(snapshot) {
+        streamDone = true;
+        if (!isCurrent()) finish(null);
+        else if (Array.isArray(snapshot)) finish(snapshot);
+        else if (httpDone) finish(null);
+      }
+      function startStream() {
+        if (settled || streamStarted) return;
+        if (!isCurrent()) { finish(null); return; }
+        streamStarted = true;
+        var existing = mobileProbeControllers[streamUrl];
+        var stream = probeMobileStream(base, key);
+        if (mobileProbeControllers[streamUrl] !== existing) streamProbe = mobileProbeControllers[streamUrl];
+        stream.then(streamResult, function () { streamResult(null); });
+      }
+      function httpResult(result) {
+        if (settled) return;
+        httpDone = true;
+        if (!isCurrent() || (result && (result.status === 401 || result.status === 403))) { finish(null); return; }
+        if (result && result.ok && Array.isArray(result.data)) { finish(result.data); return; }
+        if (streamDone) finish(null);
+        else startStream();
+      }
+      http.then(httpResult, function () { httpResult(null); });
+    });
+  }
+
   // A candidate must actually be OUR server before anyone is sent there.
   async function alive(base, startup, raceActive) {
     if (failedFrames[base] > Date.now()) return false;
@@ -832,14 +880,10 @@
       return KEY === probeKey && checkGeneration === probeGeneration && (!raceActive || raceActive());
     }
     try {
-      var needsSnapshot = MOBILE_SHELL && (startup || !currentBase);
-      var r = await fetchT(base + (needsSnapshot ? '/api/signals' : '/api/ping'), needsSnapshot ? 20000 : 15000, needsSnapshot ? { 'X-AuraTrade-Key': probeKey } : null, needsSnapshot ? function (rows) {
-        if (isCurrent()) showSnapshotPreview(base, rows);
-      } : null).catch(function () { return null; });
-      if (!isCurrent()) return false;
-      if (needsSnapshot) {
-        if (r && (r.status === 401 || r.status === 403)) return false;
-        var snapshot = r && r.ok && Array.isArray(r.data) ? r.data : await probeMobileStream(base, probeKey);
+      if (MOBILE_SHELL && (startup || !currentBase)) {
+        var snapshot = await fetchMobileSnapshot(base, probeKey, isCurrent, function (rows) {
+          if (isCurrent()) showSnapshotPreview(base, rows);
+        });
         if (!isCurrent()) return false;
         if (!Array.isArray(snapshot)) {
           if (previewBase === base) clearSnapshotPreview();
@@ -848,7 +892,8 @@
         mobileSnapshots[base] = snapshot;
         return true;
       }
-      if (!r || !r.ok) return false;
+      var r = await fetchT(base + '/api/ping', 15000);
+      if (!isCurrent() || !r || !r.ok) return false;
       var d = r.data;
       return !!(d && d.service === 'auratrade');
     } catch (e) {
