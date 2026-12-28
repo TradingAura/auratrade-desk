@@ -3550,16 +3550,16 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
     var test = document.getElementById('phonePushTest');
     var note = document.getElementById('phonePushNote');
     if (!button) return;
-    var supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    var applePhone = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    var supported = !applePhone && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
     var denied = supported && Notification.permission === 'denied';
     test.hidden = !supported || !pushSubscribed || denied;
     button.disabled = !supported || denied || pushBusy || (!pushSubscribed && !pushKey);
     test.disabled = pushBusy;
     button.textContent = pushSubscribed ? 'Turn off lock-screen alerts' : 'Enable lock-screen alerts';
     if (!supported) {
-      var applePhone = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-      note.textContent = applePhone ? 'On iPhone or iPad, open this page in Safari, use Share → Add to Home Screen, then open that icon.'
+      note.textContent = applePhone ? 'This release supports lock-screen alerts in Chrome on Android.'
         : 'Open the phone launcher directly in Chrome to enable these alerts.';
     } else if (denied) note.textContent = 'Chrome blocked notifications. Allow them in this site’s settings.';
     else note.textContent = pushHint || (!pushKey ? 'Connecting to the alert service…' : '');
