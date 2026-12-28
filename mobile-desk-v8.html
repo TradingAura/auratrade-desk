@@ -80,6 +80,7 @@
     transition: color .2s var(--ease), border-color .2s var(--ease), background .2s var(--ease);
   }
   .bell, .notif-chip, .chip, .theme { cursor: pointer; }
+  .bell { font-family: inherit; }
   .bell:hover, .notif-chip:hover, .chip:hover, .theme:hover { color: var(--text); border-color: var(--line-2); }
   .bell:active, .notif-chip:active, .chip:active, .theme:active { transform: scale(.98); }
   .bell.on { color: var(--text); border-color: var(--line-2); }
@@ -418,7 +419,7 @@
     .topbar { margin: -16px -15px 18px; padding: 16px 15px 0; }
     .hero-r { font-size: 46px; }
     .brand h1 { font-size: 15.5px; }
-    .toasts { right: 12px; left: 12px; bottom: 12px; max-width: none; }
+    .toasts { right: 12px; left: 12px; top: calc(max(var(--topbar-h, 0px), env(safe-area-inset-top, 0px)) + 12px); bottom: auto; max-width: none; }
     .curve { height: 96px; }
 
     .grid { gap: 24px; }
@@ -948,6 +949,8 @@
 
   var embedded = false;
   try { embedded = window.parent && window.parent !== window; } catch (e) { embedded = false; }
+  var parentHandlesNotifications = embedded;
+  try { if (embedded) parentHandlesNotifications = window.parent.location.origin !== location.origin; } catch (e) {}
   var parentNotif = null; // the parent's Notification.permission, once told
   var notifAsked = false;
   try { notifAsked = localStorage.getItem(NOTIF_LS) === '1'; } catch (e) {}
@@ -964,7 +967,7 @@
     var d = ev.data;
     if (!d || d.auratrade !== true || !embedded) return;
     if (d.type === 'prefs') {
-      if (typeof d.sound === 'boolean') { try { localStorage.setItem(SOUND_LS, d.sound ? 'on' : 'off'); } catch (e) {} }
+      if (typeof d.sound === 'boolean') saveSoundPreference(d.sound);
       if (d.range && d.range.mode) setRange(d.range, false);
       if (d.notifPermission) parentNotif = d.notifPermission;
       if (d.notifAsked === true) notifAsked = true;
@@ -996,15 +999,51 @@
   function todayIso() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 
   var seen = null; // null until the first snapshot seeds it — never alert on history
-  function soundOn() { try { return localStorage.getItem(SOUND_LS) !== 'off'; } catch (e) { return true; } }
-
+  var soundEnabled = true;
+  try { soundEnabled = localStorage.getItem(SOUND_LS) !== 'off'; } catch (e) {}
   var AC = null;
-  function ac() {
-    if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
-    if (AC.state === 'suspended') AC.resume();
-    return AC;
+  var soundAttempt = 0;
+  var soundBlocked = false;
+  function saveSoundPreference(enabled) {
+    soundEnabled = enabled;
+    try { localStorage.setItem(SOUND_LS, enabled ? 'on' : 'off'); } catch (e) {}
   }
-  document.addEventListener('pointerdown', function () { try { ac(); } catch (e) {} }, { once: true });
+  function soundReady() { return soundEnabled && AC && AC.state === 'running'; }
+  function paintSoundButton() {
+    var bell = document.getElementById('bell');
+    if (!bell) return;
+    var ready = Boolean(soundReady());
+    bell.classList.toggle('on', ready);
+    bell.title = ready ? 'Mute trade alert sounds' : 'Enable trade alert sounds';
+    bell.innerHTML = ready ? ICON.bell + 'Sound on' : ICON.bellOff +
+      (!soundEnabled ? 'Muted' : soundBlocked ? 'Retry sound' : 'Tap for sound');
+  }
+  async function toggleSound() {
+    var attempt = ++soundAttempt;
+    if (soundReady()) {
+      saveSoundPreference(false);
+      post({ type: 'prefs', sound: false });
+      paintSoundButton();
+      return;
+    }
+    if (!soundEnabled) {
+      saveSoundPreference(true);
+      post({ type: 'prefs', sound: true });
+    }
+    soundBlocked = false;
+    try {
+      if (!AC || AC.state === 'closed') {
+        AC = new (window.AudioContext || window.webkitAudioContext)();
+        AC.onstatechange = paintSoundButton;
+      }
+      if (AC.state !== 'running') await AC.resume();
+      if (attempt !== soundAttempt) return;
+    } catch (e) {
+      if (attempt !== soundAttempt) return;
+      soundBlocked = true;
+    }
+    paintSoundButton();
+  }
   function tone(c, freq, at, dur) {
     var o = c.createOscillator();
     var g = c.createGain();
@@ -1018,15 +1057,15 @@
     o.stop(at + dur + 0.05);
   }
   function chime(kind) {
-    if (!soundOn()) return;
+    if (!soundReady()) return;
     try {
-      var c = ac();
+      var c = AC;
       var t = c.currentTime;
       if (kind === 'n-new') { tone(c, 880, t, 0.14); tone(c, 1318, t + 0.15, 0.24); }
       else if (kind === 'n-win') { tone(c, 1046, t, 0.12); tone(c, 1568, t + 0.13, 0.3); }
       else if (kind === 'n-loss') { tone(c, 392, t, 0.16); tone(c, 262, t + 0.18, 0.32); }
       else { tone(c, 660, t, 0.18); }
-    } catch (e) { /* audio blocked until first tap — the toast still shows */ }
+    } catch (e) { /* the toast still shows if the audio device fails */ }
   }
 
   var unseen = 0;
@@ -1050,7 +1089,13 @@
 
   function toast(kind, title, body) {
     var box = document.getElementById('toasts');
-    if (!box) { box = document.createElement('div'); box.id = 'toasts'; box.className = 'toasts'; document.body.appendChild(box); }
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'toasts';
+      box.className = 'toasts';
+      box.setAttribute('role', 'status');
+      document.body.appendChild(box);
+    }
     var t = document.createElement('div');
     t.className = 'toast ' + kind;
     t.innerHTML = '<div class="tt">' + title + '</div><div class="tb">' + body + '</div>';
@@ -1059,35 +1104,48 @@
     setTimeout(function () { t.remove(); }, 10000);
   }
 
-  function notify(title, body) {
-    if (embedded) { post({ type: 'notify', title: title, body: body }); return; }
+  async function notify(title, body, tag) {
+    if (!document.hidden) return;
+    if (parentHandlesNotifications) { post({ type: 'notify', title: title, body: body }); return; }
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    var options = { body: body, tag: tag, silent: !soundEnabled || Boolean(soundReady()) };
+    if ('serviceWorker' in navigator) {
+      try {
+        var registration = await navigator.serviceWorker.getRegistration();
+        if (registration && registration.active) {
+          await registration.showNotification(title, options);
+          return;
+        }
+      } catch (e) { /* fall back to a desktop page notification */ }
+    }
     try {
-      if (!('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
-      var n = new Notification(title, { body: body, tag: 'auratrade-desk', renotify: true });
+      var n = new Notification(title, options);
       n.onclick = function () { try { window.focus(); } catch (e) {} n.close(); };
-    } catch (e) { /* not supported here (e.g. iPhone Safari tab) — sound and title still work */ }
+    } catch (e) { /* the on-page banner is available without system notifications */ }
   }
 
   function fireAlert(sig) {
     var m = meta(sig.status);
     var levels = 'Entry ' + fnum(sig.entry) + ' · TP ' + fnum(sig.tp) + ' · SL ' + fnum(sig.sl);
     var cls = sig.status === 'TP_HIT' || sig.status === 'TRAIL_EXIT' ? 'n-win'
-      : sig.status === 'SL_HIT' ? 'n-loss' : 'n-info';
-    var title = sig.status === 'ACTIVE'
-      ? '⚡ TRADE OPENED — ' + esc(sig.symbol) + ' ' + esc(sig.direction)
-      : esc(m.icon) + ' ' + esc(sig.symbol) + ' ' + esc(sig.direction) + ' — ' + esc(m.label);
-    toast(cls, title, esc(sig.strategy || '') + (sig.serialNum ? ' · ' + esc(sig.serialNum) : '') + '<br>' + levels);
+      : sig.status === 'SL_HIT' ? 'n-loss' : sig.status === 'PENDING' ? 'n-new' : 'n-info';
+    var instrument = sig.symbol + ' ' + sig.direction;
+    var title = sig.status === 'PENDING' ? '🔔 NEW TRADE SIGNAL — ' + instrument
+      : sig.status === 'ACTIVE' ? '⚡ TRADE OPENED — ' + instrument
+      : m.icon + ' ' + instrument + ' — ' + m.label;
+    var details = (sig.strategy || '') + (sig.serialNum ? ' · ' + sig.serialNum : '');
+    toast(cls, esc(title), esc(details) + '<br>' + levels);
     chime(cls);
-    notify(title.replace(/<[^>]*>/g, ''), sig.strategy + ' · ' + levels);
+    notify(title, (details ? details + ' · ' : '') + levels, 'auratrade-desk-' + sig.id + '-' + sig.status);
     if (document.hidden) { unseen++; flashTitle(); }
   }
 
-  var TRADE_STATUSES = { ACTIVE: 1, TP_HIT: 1, SL_HIT: 1, BE_EXIT: 1, TRAIL_EXIT: 1, RULE_EXIT: 1, BROKER_CLOSED: 1 };
+  var TRADE_STATUSES = new Set(['PENDING', 'ACTIVE', 'TP_HIT', 'SL_HIT', 'BE_EXIT', 'TRAIL_EXIT']);
   function maybeAlert(sig) {
     if (seen === null || !sig || sig.id == null) return; // history is not news
     var prev = seen[sig.id];
     seen[sig.id] = sig.status;
-    if (!TRADE_STATUSES[sig.status]) return; // forming, cancelled, expired — silent
+    if (!TRADE_STATUSES.has(sig.status)) return;
     if (prev === sig.status) return;         // a replay is not news
     fireAlert(sig);
   }
@@ -3000,7 +3058,7 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
       '<div class="hdr-right">' +
       '<button id="brokerBtn" class="theme" type="button" aria-haspopup="dialog">Broker Desk</button>' +
       (wantNotifChip ? '<span class="notif-chip" id="notifChip">' + ICON.bell + 'Enable alerts</span>' : '') +
-      '<span class="bell ' + (soundOn() ? 'on' : '') + '" id="bell" title="Alert sound on/off">' + (soundOn() ? ICON.bell + 'Sound on' : ICON.bellOff + 'Muted') + '</span>' +
+      '<button type="button" class="bell" id="bell"></button>' +
       '<span class="theme" id="stratBtn" role="button" tabindex="0" title="Every strategy and the money it has made">' + ICON.strategies + 'Strategies</span>' +
       '<span class="theme" id="newsBtn" title="Economic calendar — all times IST">' + ICON.news + 'News</span>' +
       '<span class="theme" id="themeBtn" title="Light or dark">' + (themeNow() === 'dark' ? ICON.moon + 'Dark' : ICON.sun + 'Light') + '</span>' +
@@ -3019,13 +3077,10 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
 
     marketWorkspace.update(document.getElementById('topbar'), signals, mobileConfig && !mobilePreviewKey ? serverBase : null);
     var bell = document.getElementById('bell');
-    if (bell) bell.onclick = function () {
-      var next = !soundOn();
-      try { localStorage.setItem(SOUND_LS, next ? 'on' : 'off'); } catch (e) {}
-      post({ type: 'prefs', sound: next });
-      try { if (next) ac(); } catch (e) {} // the toggle tap doubles as the audio unlock
-      render();
-    };
+    if (bell) {
+      bell.onclick = toggleSound;
+      paintSoundButton();
+    }
     var tb = document.getElementById('themeBtn');
     if (tb) tb.onclick = function () { setTheme(themeNow() === 'dark' ? 'light' : 'dark'); render(); };
     var sb = document.getElementById('stratBtn');
@@ -3133,7 +3188,7 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
     var chip = document.getElementById('notifChip');
     if (chip) chip.onclick = function () {
       markNotifAsked();
-      if (embedded) { post({ type: 'notif-request' }); render(); return; }
+      if (parentHandlesNotifications) { post({ type: 'notif-request' }); render(); return; }
       Notification.requestPermission().then(function () { render(); }, function () { render(); });
       render(); // gone on the tap — the browser's answer only confirms it
     };
