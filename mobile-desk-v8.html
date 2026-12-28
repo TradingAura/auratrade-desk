@@ -81,6 +81,9 @@
   }
   .bell, .notif-chip, .chip, .theme { cursor: pointer; }
   .bell { font-family: inherit; }
+  .hdr-right [hidden] { display: none; }
+  #phonePushNote:empty { display: none; }
+  #phonePushNote { flex-basis: 100%; font-size: 12px; color: var(--muted); }
   .bell:hover, .notif-chip:hover, .chip:hover, .theme:hover { color: var(--text); border-color: var(--line-2); }
   .bell:active, .notif-chip:active, .chip:active, .theme:active { transform: scale(.98); }
   .bell.on { color: var(--text); border-color: var(--line-2); }
@@ -1123,7 +1126,7 @@
   }
 
   async function notify(title, body, tag) {
-    if (!document.hidden) return;
+    if (!document.hidden || pushSubscribed) return;
     if (parentHandlesNotifications) { post({ type: 'notify', title: title, body: body }); return; }
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     var options = { body: body, tag: tag, silent: !soundEnabled || Boolean(soundReady()) };
@@ -3077,6 +3080,9 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
       '<button id="brokerBtn" class="theme" type="button" aria-haspopup="dialog">Broker Desk</button>' +
       (wantNotifChip ? '<span class="notif-chip" id="notifChip">' + ICON.bell + 'Enable alerts</span>' : '') +
       '<button type="button" class="bell" id="bell"></button>' +
+      '<button type="button" class="bell" id="phonePush" hidden></button>' +
+      '<button type="button" class="bell" id="phonePushTest" hidden>Test lock-screen alert</button>' +
+      '<div id="phonePushNote" role="status"></div>' +
       '<span class="theme" id="stratBtn" role="button" tabindex="0" title="Every strategy and the money it has made">' + ICON.strategies + 'Strategies</span>' +
       '<span class="theme" id="newsBtn" title="Economic calendar — all times IST">' + ICON.news + 'News</span>' +
       '<span class="theme" id="themeBtn" title="Light or dark">' + (themeNow() === 'dark' ? ICON.moon + 'Dark' : ICON.sun + 'Light') + '</span>' +
@@ -3099,6 +3105,9 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
       bell.onclick = toggleSound;
       paintSoundButton();
     }
+    document.getElementById('phonePush').onclick = togglePhonePush;
+    document.getElementById('phonePushTest').onclick = testPhonePush;
+    paintPhonePush();
     var tb = document.getElementById('themeBtn');
     if (tb) tb.onclick = function () { setTheme(themeNow() === 'dark' ? 'light' : 'dark'); render(); };
     var sb = document.getElementById('stratBtn');
@@ -3432,6 +3441,7 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
       try {
         var snapshot = JSON.parse(ev.data);
         if (!Array.isArray(snapshot)) return;
+        alertOnMobileSnapshot(snapshot);
         signals = snapshot;
       } catch (e) { return; }
       mobileStreamReady();
@@ -3513,7 +3523,139 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
     mobileStreamDown = false;
     post({ type: 'mobile-stream-ready', base: serverBase });
   }
+
+  var pushRegistration = null;
+  var pushKey = null;
+  var pushSubscribed = false;
+  var pushBusy = false;
+  var pushHint = '';
+  var pushLoad = 0;
+
+  async function phonePushRequest(action, subscription, base) {
+    var response = await fetch((base || serverBase) + '/api/desk-push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AuraTrade-Key': key(), 'bypass-tunnel-reminder': '1' },
+      body: JSON.stringify({ action: action, subscription: subscription }),
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error('Phone push request failed');
+    return response.json();
+  }
+
+  function paintPhonePush() {
+    var button = document.getElementById('phonePush');
+    var test = document.getElementById('phonePushTest');
+    var note = document.getElementById('phonePushNote');
+    if (!button) return;
+    var supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    button.hidden = !supported;
+    test.hidden = !supported || !pushSubscribed;
+    button.disabled = pushBusy || (!pushSubscribed && !pushKey);
+    test.disabled = pushBusy;
+    button.textContent = pushSubscribed ? 'Turn off lock-screen alerts' : 'Enable lock-screen alerts';
+    note.textContent = pushHint;
+  }
+
+  async function loadPhonePush(base) {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return;
+    var attempt = ++pushLoad;
+    pushKey = null;
+    pushHint = '';
+    paintPhonePush();
+    try {
+      var info = await phonePushRequest('key', null, base);
+      var registration = await navigator.serviceWorker.ready;
+      if (attempt !== pushLoad) return;
+      pushRegistration = registration;
+      var existing = await registration.pushManager.getSubscription();
+      if (attempt !== pushLoad) return;
+      if (existing && Notification.permission === 'granted') {
+        var savedKey = existing.options.applicationServerKey;
+        var encoded = savedKey && btoa(String.fromCharCode.apply(null, new Uint8Array(savedKey)))
+          .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        if (encoded === info.publicKey) {
+          await phonePushRequest('subscribe', existing, base);
+          if (attempt !== pushLoad) return;
+          pushSubscribed = true;
+        } else {
+          await existing.unsubscribe();
+          if (attempt !== pushLoad) return;
+          pushSubscribed = false;
+        }
+      } else pushSubscribed = false;
+      pushKey = Uint8Array.from(atob(info.publicKey.replace(/-/g, '+').replace(/_/g, '/')), function (c) { return c.charCodeAt(0); });
+    } catch (e) {
+      if (attempt !== pushLoad) return;
+      pushHint = 'Lock-screen alerts unavailable. Reopen the Desk to retry.';
+    }
+    paintPhonePush();
+  }
+
+  async function togglePhonePush() {
+    if (!pushRegistration || pushBusy) return;
+    pushBusy = true;
+    pushHint = '';
+    paintPhonePush();
+    try {
+      if (pushSubscribed) {
+        var existing = await pushRegistration.pushManager.getSubscription();
+        if (existing) {
+          await existing.unsubscribe();
+          pushSubscribed = false;
+          await phonePushRequest('unsubscribe', existing);
+        } else pushSubscribed = false;
+        pushHint = 'Lock-screen alerts off.';
+      } else {
+        var permission = await Notification.requestPermission();
+        if (permission !== 'granted') {
+          pushHint = 'Allow Chrome notifications in site settings.';
+          return;
+        }
+        var subscription = await pushRegistration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey });
+        await phonePushRequest('subscribe', subscription);
+        pushSubscribed = true;
+        pushHint = 'Lock-screen alerts enabled.';
+      }
+    } catch (e) {
+      pushHint = 'Could not update lock-screen alerts. Try again.';
+    } finally {
+      pushBusy = false;
+      paintPhonePush();
+    }
+  }
+
+  async function testPhonePush() {
+    if (!pushSubscribed || pushBusy) return;
+    pushBusy = true;
+    paintPhonePush();
+    try {
+      var subscription = await pushRegistration.pushManager.getSubscription();
+      var result = await phonePushRequest('test', subscription);
+      pushHint = 'Lock your phone now. Test alert in ' + result.delay + ' seconds.';
+    } catch (e) {
+      pushHint = 'Test unavailable. Try again in 30 seconds.';
+    } finally {
+      pushBusy = false;
+      paintPhonePush();
+    }
+  }
+
+  var mobileAlertSince = 0;
+  function alertOnMobileSnapshot(snapshot) {
+    if (!mobileAlertSince || seen === null) return;
+    // Compare only updates that happened while this desk was connected.
+    for (var i = snapshot.length - 1; i >= 0; i--) {
+      var sig = snapshot[i];
+      if (!sig || !TRADE_STATUSES.has(sig.status)) continue;
+      var occurredAt = sig.status === 'PENDING' ? sig.timestamp
+        : sig.status === 'ACTIVE' ? sig.activatedAt : sig.closedAt;
+      if (Date.parse(occurredAt) >= mobileAlertSince) maybeAlert(sig);
+    }
+  }
   function applyMobileSnapshot(snapshot) {
+    alertOnMobileSnapshot(snapshot);
     signals = snapshot;
     seen = {};
     signals.forEach(function (s) { if (s && s.id != null) seen[s.id] = s.status; });
@@ -3582,6 +3724,7 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
       clearMobileStreamFailure();
       mobileStreamDown = false;
       serverBase = d.base;
+      void loadPhonePush(serverBase);
       applyMobileSnapshot(d.snapshot);
       post({ type: 'hello' });
       stream();
@@ -3590,7 +3733,9 @@ function mountMarketWorkspace({ api, esc, fnum, meta, plain, statusClasses }) {
     mobileConfig = d;
     serverBase = d.base;
     mobileHttpAt = Date.now();
+    mobileAlertSince = mobileHttpAt;
     boot();
+    void loadPhonePush(serverBase);
     mobileConfig.snapshot = null;
   });
   post({ type: 'mobile-ready' });
